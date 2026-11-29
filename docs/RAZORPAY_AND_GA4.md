@@ -21,6 +21,7 @@ BETTER_AUTH_JWKS_URL=http://127.0.0.1:3000/api/auth/jwks
 # Optional OAuth Providers (leave blank to use Email + Password)
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
+NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=false
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 
@@ -53,6 +54,8 @@ GA_API_SECRET=
 GITHUB_REPO=getdownandcode/Nodo
 GITHUB_TOKEN=
 ```
+
+To enable Google on the login page, add a Google OAuth web client, set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then set `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`. Use the deployed site URL as an authorized origin and add `<BETTER_AUTH_URL>/api/auth/callback/google` as the redirect URI. Keep the client secret server-only.
 
 ---
 

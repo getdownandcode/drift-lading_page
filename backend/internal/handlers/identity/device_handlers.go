@@ -83,7 +83,8 @@ func (h *Handler) AccountSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	subscription, err := scanOptionalRow(r, h.pool, `
 		SELECT json_build_object('id', id, 'plan_tier', plan_tier, 'currency', currency,
-		 'amount_minor', amount_minor, 'status', status, 'current_period_end', current_period_end)
+		 'amount_minor', amount_minor, 'status', status, 'current_period_end', current_period_end,
+		 'razorpay_subscription_id', razorpay_subscription_id)
 		FROM pro_subscriptions WHERE user_id=$1
 	`, claims.UserID)
 	if err != nil {
