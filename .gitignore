@@ -1,0 +1,26 @@
+# Environment
+.env
+.env.local
+.env.*.local
+web/.env
+web/.env.local
+web/.env.*.local
+
+# Dependencies & Build Outputs
+web/node_modules/
+web/.next/
+web/out/
+web/dist/
+web/next-env.d.ts
+web/*.tsbuildinfo
+
+# Go Backend
+backend/bin/
+backend/dist/
+backend/server
+*.out
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
