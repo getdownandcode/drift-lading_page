@@ -16,17 +16,17 @@ Work phase-by-phase and verify every gate before advancing.
 ---
 
 ## Phase B1 — Infrastructure, PostgreSQL Schema & Go Backend (`Desktop/landing page`)
-- [ ] Verify/install Go (`brew install go`) and PostgreSQL 16 (Docker Compose + local `postgresql@16` fallback).
-- [ ] Create `docker-compose.yml`, `.env.example`, and `db/migrations/001_init.sql` with separated `trial_users`, `pro_subscriptions`, `subscription_transitions`, `devices`, `mac_auth_codes`, `license_keys`, `license_redemptions`, `discounts`, `discount_redemptions`, `analytics_events`, `github_releases_cache`.
-- [ ] Implement Go server (`backend/`): `chi` router, `pgx/v5` repository layer, Better Auth JWKS JWT verifier (`keyfunc/v3`), opaque SHA-256 `device_token` auth.
-- [ ] Implement Go handlers:
+- [x] Verify/install Go (`brew install go`) and PostgreSQL 16 (Docker Compose + local `postgresql@16` fallback).
+- [x] Create `docker-compose.yml`, `.env.example`, and `db/migrations/001_init.sql` with separated `trial_users`, `pro_subscriptions`, `subscription_transitions`, `devices`, `mac_auth_codes`, `license_keys`, `license_redemptions`, `discounts`, `discount_redemptions`, `analytics_events`, `github_releases_cache`.
+- [x] Implement Go server (`backend/`): `chi` router, `pgx/v5` repository layer, Better Auth JWKS JWT verifier (`keyfunc/v3`), opaque SHA-256 `device_token` auth.
+- [x] Implement Go handlers:
   - `/v1/health`, `/v1/releases/latest`, `/v1/events/track`
   - `/v1/trials/register`, `/v1/auth/device/code`, `/v1/auth/device/exchange`, `/v1/devices/sync`, `/v1/devices/deactivate`
   - `/v1/licenses/redeem`
   - `/v1/account/summary`, `/v1/account/devices/{id}`
   - `/v1/discounts/validate`, `/v1/billing/checkout`, `/v1/billing/verify`, `/v1/billing/cancel`, `/v1/webhooks/razorpay` (constant-time raw-body HMAC-SHA256 + atomic `trial_users -> pro_subscriptions` transition + GA4 Measurement Protocol)
   - `/v1/admin/*` (overview analytics, trials, subscriptions, licenses, discounts, releases) gated by `role == "admin"` + `ADMIN_EMAILS`
-- [ ] Write Go unit & HTTP integration tests (`go test ./...`) covering Razorpay HMAC signature verification, trial-to-pro transition, 3-device limit, coupon validation, license redemption, and admin 403 enforcement.
+- [x] Write Go unit & HTTP integration tests (`go test ./...`) covering Razorpay HMAC signature verification, trial-to-pro transition, 3-device limit, coupon validation, license redemption, and admin 403 enforcement.
 **Done when:** `cd backend && go test ./... && go vet ./...` pass and live endpoints respond against Postgres.
 
 ---
