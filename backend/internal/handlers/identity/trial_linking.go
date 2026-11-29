@@ -9,8 +9,8 @@ import (
 )
 
 // linkAnonymousTrial associates a Mac's anonymous trial with the signed-in account.
-// If web sign-up already created a trial, it keeps that row and merges the earlier
-// start/expiry bounds so linking cannot extend the original 14-day window.
+// If a web trial already exists, it keeps that row and merges the earliest start and
+// expiry bounds, so linking cannot add extra trial time.
 func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string) error {
 	var anonymousID, anonymousStatus, fingerprint string
 	var anonymousStart, anonymousEnd time.Time
@@ -32,15 +32,27 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 	var accountTrialID, accountStatus string
 	err = tx.QueryRow(ctx, `SELECT id::text, status FROM trial_users WHERE user_id=$1 FOR UPDATE`, userID).Scan(&accountTrialID, &accountStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, err = tx.Exec(ctx, `UPDATE trial_users SET user_id=$1,email=$2,updated_at=now() WHERE id=$3::uuid`, userID, email, anonymousID)
+		if _, err := tx.Exec(ctx, `UPDATE trial_users SET user_id=$1,email=$2,updated_at=now() WHERE id=$3::uuid`, userID, email, anonymousID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO subscription_transitions(user_id,trial_user_id,from_state,to_state,trigger_source,metadata)
+			VALUES($1,$2::uuid,'anonymous_trial','account_trial','device_trial_link',jsonb_build_object('machine_id',$3::text))
+		`, userID, anonymousID, machineID)
 		return err
 	}
 	if err != nil {
 		return err
 	}
 
-	// Delete the duplicate row before copying its unique fingerprint onto the
-	// canonical account row. All references to the merged row are set NULL by FK.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO subscription_transitions(user_id,trial_user_id,from_state,to_state,trigger_source,metadata)
+		VALUES($1,$2::uuid,$3,'merged','trial_link_merge',jsonb_build_object('merged_trial_id',$2::text))
+	`, userID, anonymousID, anonymousStatus); err != nil {
+		return err
+	}
+	// Delete the duplicate before copying its unique fingerprint onto the canonical
+	// account row. The audit row remains; its trial_user_id FK becomes NULL.
 	if _, err := tx.Exec(ctx, `DELETE FROM trial_users WHERE id=$1::uuid`, anonymousID); err != nil {
 		return err
 	}

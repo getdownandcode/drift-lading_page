@@ -49,6 +49,7 @@ func testUser(t *testing.T, pool *pgxpool.Pool) string {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, id)
 		_, _ = pool.Exec(ctx, `DELETE FROM trial_users WHERE user_id=$1`, id)
 		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, id)
 	})
@@ -97,6 +98,10 @@ func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
 	var linkedUserID string
 	if err := pool.QueryRow(context.Background(), `SELECT user_id FROM trial_users WHERE device_fingerprint=$1`, machine).Scan(&linkedUserID); err != nil || linkedUserID != userID {
 		t.Fatalf("expected anonymous trial to link to account %q, got %q (err %v)", userID, linkedUserID, err)
+	}
+	var linkTransitions int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM subscription_transitions WHERE user_id=$1 AND trigger_source='device_trial_link'`, userID).Scan(&linkTransitions); err != nil || linkTransitions != 1 {
+		t.Fatalf("expected trial-link audit row, got %d (err %v)", linkTransitions, err)
 	}
 
 	reused := httptest.NewRecorder()
@@ -154,6 +159,10 @@ func TestExchangeMergesMacTrialIntoExistingWebTrialWithoutExtendingIt(t *testing
 	}
 	if anonymousCount != 0 {
 		t.Fatalf("expected anonymous trial row to be merged away, got %d", anonymousCount)
+	}
+	var mergeTransitions int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM subscription_transitions WHERE user_id=$1 AND trigger_source='trial_link_merge'`, userID).Scan(&mergeTransitions); err != nil || mergeTransitions != 2 {
+		t.Fatalf("expected both merged-row and canonical-trial audit records, got %d (err %v)", mergeTransitions, err)
 	}
 }
 
