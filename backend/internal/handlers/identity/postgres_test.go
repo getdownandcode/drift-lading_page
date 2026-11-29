@@ -1,0 +1,157 @@
+package identity
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"drift-backend/internal/auth"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type fixedVerifier struct{ claims *auth.Claims }
+
+func (v fixedVerifier) Verify(context.Context, string) (*auth.Claims, error) { return v.claims, nil }
+
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("DRIFT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set DRIFT_TEST_DATABASE_URL to run identity integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		t.Fatalf("ping test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func testUser(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	id := fmt.Sprintf("identity-test-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "user" (id,name,email) VALUES ($1,'Identity Test',$2)`, id, id+"@example.test"); err != nil {
+		t.Fatalf("insert test user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM trial_users WHERE user_id=$1`, id)
+		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, id)
+	})
+	return id
+}
+
+func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	code := fmt.Sprintf("auth-code-%d", time.Now().UnixNano())
+	machine := "machine-one"
+	_, err := pool.Exec(context.Background(), `INSERT INTO mac_auth_codes (user_id,code_hash,machine_id,device_name,expires_at) VALUES ($1,$2,$3,'Test Mac',now()+interval '5 minutes')`, userID, hashSecret(code), machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := fmt.Sprintf(`{"code":%q,"machine_id":%q,"app_version":"1.0"}`, code, machine)
+	request := httptest.NewRequest(http.MethodPost, "/v1/auth/device/exchange", strings.NewReader(body))
+	recorder := httptest.NewRecorder()
+	New(pool).ExchangeDevice(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		DeviceToken string `json:"device_token"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || payload.DeviceToken == "" {
+		t.Fatalf("expected device token in response: %v", err)
+	}
+	var storedHash string
+	if err := pool.QueryRow(context.Background(), `SELECT token_hash FROM devices WHERE user_id=$1 AND machine_id=$2`, userID, machine).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != auth.HashDeviceToken(payload.DeviceToken) {
+		t.Fatal("database stored something other than the device token digest")
+	}
+
+	reused := httptest.NewRecorder()
+	New(pool).ExchangeDevice(reused, httptest.NewRequest(http.MethodPost, "/v1/auth/device/exchange", strings.NewReader(body)))
+	if reused.Code != http.StatusUnauthorized {
+		t.Fatalf("expected reused code to return 401, got %d", reused.Code)
+	}
+}
+
+func TestExchangeEnforcesThreeDeviceLimit(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	for i := 0; i < maxDevices; i++ {
+		machine := fmt.Sprintf("existing-%d", i)
+		_, err := pool.Exec(context.Background(), `INSERT INTO devices (user_id,machine_id,device_name,token_hash) VALUES ($1,$2,'Existing Mac',$3)`, userID, machine, fmt.Sprintf("%064x", i+10))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	code := fmt.Sprintf("auth-code-%d", time.Now().UnixNano())
+	_, err := pool.Exec(context.Background(), `INSERT INTO mac_auth_codes (user_id,code_hash,machine_id,expires_at) VALUES ($1,$2,'new-machine',now()+interval '5 minutes')`, userID, hashSecret(code))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"code":%q,"machine_id":"new-machine"}`, code)
+	recorder := httptest.NewRecorder()
+	New(pool).ExchangeDevice(recorder, httptest.NewRequest(http.MethodPost, "/v1/auth/device/exchange", strings.NewReader(body)))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("expected status 409, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var consumed *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT consumed_at FROM mac_auth_codes WHERE code_hash=$1`, hashSecret(code)).Scan(&consumed); err != nil {
+		t.Fatal(err)
+	}
+	if consumed != nil {
+		t.Fatal("code must remain unconsumed when device limit is reached")
+	}
+}
+
+func TestLicenseRedemptionConvertsTrialIntoSeparateProRow(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	_, err := pool.Exec(context.Background(), `INSERT INTO trial_users (user_id,source,status,trial_ends_at) VALUES ($1,'web','active',now()+interval '14 days')`, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("DRIFT-TEST-%d", time.Now().UnixNano())
+	_, err = pool.Exec(context.Background(), `INSERT INTO license_keys (key_code,plan_tier) VALUES ($1,'lifetime')`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM license_keys WHERE key_code=$1`, key) })
+	input := fmt.Sprintf(`{"key_code":%q}`, key)
+	request := httptest.NewRequest(http.MethodPost, "/v1/licenses/redeem", strings.NewReader(input))
+	request.Header.Set("Authorization", "Bearer test")
+	recorder := httptest.NewRecorder()
+	auth.RequireUser(fixedVerifier{claims: &auth.Claims{UserID: userID, Email: userID + "@example.test", Role: "user"}})(http.HandlerFunc(New(pool).RedeemLicense)).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var trialStatus, subStatus string
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM trial_users WHERE user_id=$1`, userID).Scan(&trialStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&subStatus); err != nil {
+		t.Fatal(err)
+	}
+	if trialStatus != "converted" || subStatus != "active" {
+		t.Fatalf("expected separate converted trial and active Pro rows, got %q / %q", trialStatus, subStatus)
+	}
+}

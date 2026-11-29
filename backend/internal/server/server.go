@@ -9,9 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"drift-backend/internal/analytics"
 	"drift-backend/internal/auth"
 	"drift-backend/internal/config"
 	"drift-backend/internal/github"
+	"drift-backend/internal/handlers/admin"
+	"drift-backend/internal/handlers/billing"
+	"drift-backend/internal/handlers/identity"
+	"drift-backend/internal/razorpay"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -26,11 +31,22 @@ type Server struct {
 	pool     *pgxpool.Pool
 	verifier auth.TokenVerifier
 	releases *github.Client
+	identity *identity.Handler
+	billing  *billing.Service
+	admin    *admin.Handler
 }
 
 // New constructs the API server. Dependencies are injected for focused HTTP tests.
 func New(cfg *config.Config, pool *pgxpool.Pool, verifier auth.TokenVerifier, releases *github.Client) *Server {
-	return &Server{config: cfg, pool: pool, verifier: verifier, releases: releases}
+	identityHandler := identity.New(pool)
+	payments := razorpay.NewClient(cfg.RazorpayKeyID, cfg.RazorpayKeySecret)
+	ga4 := analytics.NewClient(cfg.GAMeasurementID, cfg.GA4APISecret)
+	return &Server{
+		config: cfg, pool: pool, verifier: verifier, releases: releases,
+		identity: identityHandler,
+		billing:  billing.New(cfg, pool, payments, ga4),
+		admin:    admin.New(pool, releases),
+	}
 }
 
 // Handler returns the configured HTTP router.
@@ -45,16 +61,46 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/v1/health", s.health)
 	r.Get("/v1/releases/latest", s.latestRelease)
 	r.Post("/v1/events/track", s.trackEvent)
+	r.Post("/v1/webhooks/razorpay", s.billing.Webhook)
+	r.Post("/v1/trials/register", s.identity.RegisterTrial)
+	r.Post("/v1/auth/device/exchange", s.identity.ExchangeDevice)
+	r.With(auth.RequireUser(s.verifier)).Post("/v1/auth/device/code", s.identity.CreateDeviceCode)
+	r.With(auth.RequireDevice(s.identity)).Post("/v1/devices/sync", s.identity.SyncDevice)
+	r.With(auth.RequireDevice(s.identity)).Post("/v1/devices/deactivate", s.identity.DeactivateDevice)
+	r.With(auth.RequireUser(s.verifier)).Get("/v1/account/summary", s.identity.AccountSummary)
+	r.With(auth.RequireUser(s.verifier)).Delete("/v1/account/devices/{deviceID}", s.identity.RevokeAccountDevice)
+	r.With(s.requireUserOrDevice).Post("/v1/licenses/redeem", s.identity.RedeemLicense)
+	r.With(auth.RequireUser(s.verifier)).Post("/v1/discounts/validate", s.billing.ValidateDiscount)
+	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/checkout", s.billing.Checkout)
+	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/verify", s.billing.Verify)
+	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/cancel", s.billing.Cancel)
 
 	// Admin routes are protected even while individual admin handlers are being built.
 	r.Route("/v1/admin", func(admin chi.Router) {
 		admin.Use(auth.RequireUser(s.verifier))
 		admin.Use(auth.RequireAdmin(s.config))
+		s.admin.Routes(admin)
 		admin.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "admin endpoint not implemented"})
 		}))
 	})
 	return r
+}
+
+func (s *Server) requireUserOrDevice(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		token, ok := strings.CutPrefix(header, "Bearer ")
+		if !ok || strings.TrimSpace(token) == "" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if strings.Count(strings.TrimSpace(token), ".") == 2 {
+			auth.RequireUser(s.verifier)(next).ServeHTTP(w, r)
+			return
+		}
+		auth.RequireDevice(s.identity)(next).ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
