@@ -9,8 +9,8 @@ import (
 )
 
 // linkAnonymousTrial associates a Mac's anonymous trial with the signed-in account.
-// If a web trial already exists, it keeps that row and merges the earliest start and
-// expiry bounds, so linking cannot add extra trial time.
+// If a web trial already exists, it keeps that row and uses the earliest start/expiry
+// bounds. An explicit admin extension on either trial remains in effect.
 func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string) error {
 	var anonymousID, anonymousStatus, fingerprint string
 	var anonymousStart, anonymousEnd time.Time
@@ -60,16 +60,29 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		return nil
 	}
 
+	var mergedStart, mergedEnd time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT LEAST(account.trial_started_at,$2),
+		       CASE
+		         WHEN EXISTS (SELECT 1 FROM subscription_transitions WHERE trial_user_id=account.id AND trigger_source='admin_extend') THEN account.trial_ends_at
+		         WHEN EXISTS (SELECT 1 FROM subscription_transitions WHERE trial_user_id=$1::uuid AND trigger_source='admin_extend') THEN $3
+		         ELSE LEAST(account.trial_ends_at,$3)
+		       END
+		FROM trial_users account WHERE account.id=$1::uuid
+	`, accountTrialID, anonymousStart, anonymousEnd).Scan(&mergedStart, &mergedEnd)
+	if err != nil {
+		return err
+	}
 	var mergedStatus string
 	err = tx.QueryRow(ctx, `
 		UPDATE trial_users
 		SET device_fingerprint=COALESCE(device_fingerprint,$2), email=COALESCE(email,$3),
-		    trial_started_at=LEAST(trial_started_at,$4), trial_ends_at=LEAST(trial_ends_at,$5),
-		    status=CASE WHEN status='active' AND LEAST(trial_ends_at,$5)>now() THEN 'active' ELSE 'expired' END,
+		    trial_started_at=$4, trial_ends_at=$5,
+		    status=CASE WHEN status='active' AND $5>now() THEN 'active' ELSE 'expired' END,
 		    updated_at=now()
 		WHERE id=$1::uuid
 		RETURNING status
-	`, accountTrialID, fingerprint, email, anonymousStart, anonymousEnd).Scan(&mergedStatus)
+	`, accountTrialID, fingerprint, email, mergedStart, mergedEnd).Scan(&mergedStatus)
 	if err != nil {
 		return err
 	}

@@ -115,15 +115,19 @@ func TestExchangeMergesMacTrialIntoExistingWebTrialWithoutExtendingIt(t *testing
 	pool := testPool(t)
 	userID := testUser(t, pool)
 	machine := fmt.Sprintf("machine-trial-merge-%d", time.Now().UnixNano())
+	var existingTrialID string
 	var existingEnd time.Time
 	if err := pool.QueryRow(context.Background(), `
 		INSERT INTO trial_users(user_id,source,status,trial_started_at,trial_ends_at)
-		VALUES($1,'web','active',now()-interval '1 day',now()+interval '13 days')
-		RETURNING trial_ends_at
-	`, userID).Scan(&existingEnd); err != nil {
+		VALUES($1,'web','active',now()-interval '1 day',now()+interval '30 days')
+		RETURNING id::text,trial_ends_at
+	`, userID).Scan(&existingTrialID, &existingEnd); err != nil {
 		t.Fatalf("insert linked web trial: %v", err)
 	}
-	if _, err := pool.Exec(context.Background(), `INSERT INTO trial_users(device_fingerprint,source,status,trial_ends_at) VALUES($1,'mac_app','active',now()+interval '14 days')`, machine); err != nil {
+	if _, err := pool.Exec(context.Background(), `INSERT INTO subscription_transitions(user_id,trial_user_id,from_state,to_state,trigger_source) VALUES($1,$2::uuid,'active','active','admin_extend')`, userID, existingTrialID); err != nil {
+		t.Fatalf("insert admin extension audit: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO trial_users(device_fingerprint,source,status,trial_started_at,trial_ends_at) VALUES($1,'mac_app','active',now()-interval '2 days',now()+interval '12 days')`, machine); err != nil {
 		t.Fatalf("insert anonymous Mac trial: %v", err)
 	}
 	code := fmt.Sprintf("auth-code-%d", time.Now().UnixNano())
