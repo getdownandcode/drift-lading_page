@@ -9,8 +9,8 @@ import (
 )
 
 // linkAnonymousTrial associates a Mac's anonymous trial with the signed-in account.
-// If a web trial already exists, it keeps that row and uses the earliest start/expiry
-// bounds. An explicit admin extension on either trial remains in effect.
+// It uses the earliest start/expiry bounds by default and retains an explicit admin
+// extension made on either trial.
 func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string) error {
 	var anonymousID, anonymousStatus, fingerprint string
 	var anonymousStart, anonymousEnd time.Time
@@ -30,7 +30,11 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		return err
 	}
 	var accountTrialID, accountStatus string
-	err = tx.QueryRow(ctx, `SELECT id::text, status FROM trial_users WHERE user_id=$1 FOR UPDATE`, userID).Scan(&accountTrialID, &accountStatus)
+	var accountStart, accountEnd time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, status, trial_started_at, trial_ends_at
+		FROM trial_users WHERE user_id=$1 FOR UPDATE
+	`, userID).Scan(&accountTrialID, &accountStatus, &accountStart, &accountEnd)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := tx.Exec(ctx, `UPDATE trial_users SET user_id=$1,email=$2,updated_at=now() WHERE id=$3::uuid`, userID, email, anonymousID); err != nil {
 			return err
@@ -45,10 +49,17 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		return err
 	}
 
+	var accountExtended, anonymousExtended bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM subscription_transitions WHERE trial_user_id=$1::uuid AND trigger_source='admin_extend'),
+		       EXISTS(SELECT 1 FROM subscription_transitions WHERE trial_user_id=$2::uuid AND trigger_source='admin_extend')
+	`, accountTrialID, anonymousID).Scan(&accountExtended, &anonymousExtended); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO subscription_transitions(user_id,trial_user_id,from_state,to_state,trigger_source,metadata)
-		VALUES($1,$2::uuid,$3,'merged','trial_link_merge',jsonb_build_object('merged_trial_id',$2::text))
-	`, userID, anonymousID, anonymousStatus); err != nil {
+		VALUES($1,$2::uuid,$3,'merged','trial_link_merge',jsonb_build_object('merged_trial_id',$2::text,'machine_id',$4::text))
+	`, userID, anonymousID, anonymousStatus, machineID); err != nil {
 		return err
 	}
 	// Delete the duplicate before copying its unique fingerprint onto the canonical
@@ -60,30 +71,29 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		return nil
 	}
 
-	var mergedStart, mergedEnd time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT LEAST(account.trial_started_at,$2),
-		       CASE
-		         WHEN EXISTS (SELECT 1 FROM subscription_transitions WHERE trial_user_id=account.id AND trigger_source='admin_extend') THEN account.trial_ends_at
-		         WHEN EXISTS (SELECT 1 FROM subscription_transitions WHERE trial_user_id=$1::uuid AND trigger_source='admin_extend') THEN $3
-		         ELSE LEAST(account.trial_ends_at,$3)
-		       END
-		FROM trial_users account WHERE account.id=$1::uuid
-	`, accountTrialID, anonymousStart, anonymousEnd).Scan(&mergedStart, &mergedEnd)
-	if err != nil {
-		return err
+	mergedStart := accountStart
+	if anonymousStart.Before(mergedStart) {
+		mergedStart = anonymousStart
 	}
-	var mergedStatus string
-	err = tx.QueryRow(ctx, `
+	mergedEnd := accountEnd
+	switch {
+	case accountExtended:
+		// The existing account trial was explicitly extended by an admin.
+	case anonymousExtended:
+		mergedEnd = anonymousEnd
+	case anonymousEnd.Before(mergedEnd):
+		mergedEnd = anonymousEnd
+	}
+	mergedStatus := "expired"
+	if accountStatus == "active" && mergedEnd.After(time.Now()) {
+		mergedStatus = "active"
+	}
+	if _, err := tx.Exec(ctx, `
 		UPDATE trial_users
 		SET device_fingerprint=COALESCE(device_fingerprint,$2), email=COALESCE(email,$3),
-		    trial_started_at=$4, trial_ends_at=$5,
-		    status=CASE WHEN status='active' AND $5>now() THEN 'active' ELSE 'expired' END,
-		    updated_at=now()
+		    trial_started_at=$4, trial_ends_at=$5, status=$6, updated_at=now()
 		WHERE id=$1::uuid
-		RETURNING status
-	`, accountTrialID, fingerprint, email, mergedStart, mergedEnd).Scan(&mergedStatus)
-	if err != nil {
+	`, accountTrialID, fingerprint, email, mergedStart, mergedEnd, mergedStatus); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
