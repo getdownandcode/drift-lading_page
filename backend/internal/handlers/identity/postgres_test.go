@@ -106,6 +106,57 @@ func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
 	}
 }
 
+func TestExchangeMergesMacTrialIntoExistingWebTrialWithoutExtendingIt(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	machine := fmt.Sprintf("machine-trial-merge-%d", time.Now().UnixNano())
+	var existingEnd time.Time
+	if err := pool.QueryRow(context.Background(), `
+		INSERT INTO trial_users(user_id,source,status,trial_started_at,trial_ends_at)
+		VALUES($1,'web','active',now()-interval '1 day',now()+interval '13 days')
+		RETURNING trial_ends_at
+	`, userID).Scan(&existingEnd); err != nil {
+		t.Fatalf("insert linked web trial: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO trial_users(device_fingerprint,source,status,trial_ends_at) VALUES($1,'mac_app','active',now()+interval '14 days')`, machine); err != nil {
+		t.Fatalf("insert anonymous Mac trial: %v", err)
+	}
+	code := fmt.Sprintf("auth-code-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO mac_auth_codes(user_id,code_hash,machine_id,expires_at) VALUES($1,$2,$3,now()+interval '5 minutes')`, userID, hashSecret(code), machine); err != nil {
+		t.Fatalf("insert one-time auth code: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM trial_users WHERE device_fingerprint=$1 AND user_id IS NULL`, machine)
+	})
+	body := fmt.Sprintf(`{"code":%q,"machine_id":%q}`, code, machine)
+	recorder := httptest.NewRecorder()
+	New(pool).ExchangeDevice(recorder, httptest.NewRequest(http.MethodPost, "/v1/auth/device/exchange", strings.NewReader(body)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM trial_users WHERE user_id=$1`, userID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected one canonical account trial after merge, got %d", count)
+	}
+	var end time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT trial_ends_at FROM trial_users WHERE user_id=$1`, userID).Scan(&end); err != nil {
+		t.Fatal(err)
+	}
+	if end.After(existingEnd) {
+		t.Fatalf("trial merge extended the account expiry from %s to %s", existingEnd, end)
+	}
+	var anonymousCount int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM trial_users WHERE device_fingerprint=$1 AND user_id IS NULL`, machine).Scan(&anonymousCount); err != nil {
+		t.Fatal(err)
+	}
+	if anonymousCount != 0 {
+		t.Fatalf("expected anonymous trial row to be merged away, got %d", anonymousCount)
+	}
+}
+
 func TestExchangeEnforcesThreeDeviceLimit(t *testing.T) {
 	pool := testPool(t)
 	userID := testUser(t, pool)

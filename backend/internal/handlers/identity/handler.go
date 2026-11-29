@@ -222,18 +222,7 @@ func (h *Handler) exchange(ctx context.Context, input exchangeRequest, token str
 	if err != nil {
 		return nil, "", err
 	}
-	// The Mac app starts a trial before web sign-in using the same hashed machine ID.
-	// Attach only an anonymous matching trial, and never replace another trial already
-	// linked to this account.
-	_, err = tx.Exec(ctx, `
-		UPDATE trial_users AS candidate
-		SET user_id = $1, email = account.email, updated_at = now()
-		FROM "user" AS account
-		WHERE account.id = $1 AND candidate.device_fingerprint = $2
-		  AND candidate.user_id IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM trial_users existing WHERE existing.user_id = $1)
-	`, userID, input.MachineID)
-	if err != nil {
+	if err := linkAnonymousTrial(ctx, tx, userID, input.MachineID); err != nil {
 		return nil, "", err
 	}
 	entitlement, err := readEntitlement(ctx, tx, userID)
