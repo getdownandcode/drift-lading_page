@@ -1,34 +1,44 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 )
 
 func (h *Handler) listLicenses(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.pool.Query(r.Context(), `SELECT id,key_code,plan_tier,duration_days,max_redemptions,redemptions_count,note,is_active,expires_at,created_at FROM license_keys ORDER BY created_at DESC LIMIT $1`, parseLimit(r))
+	rows, err := h.pool.Query(r.Context(), `
+		SELECT l.id,l.key_code,l.plan_tier,l.duration_days,l.max_redemptions,l.redemptions_count,l.note,l.is_active,l.expires_at,l.created_at,
+		       COALESCE((SELECT jsonb_agg(recent.payload ORDER BY recent.redeemed_at DESC) FROM (
+		         SELECT jsonb_build_object('user_id',r.user_id,'email',u.email,'machine_id',r.machine_id,'redeemed_at',r.redeemed_at) AS payload, r.redeemed_at
+		         FROM license_redemptions r LEFT JOIN "user" u ON u.id=r.user_id
+		         WHERE r.license_key_id=l.id ORDER BY r.redeemed_at DESC LIMIT 10
+		       ) recent), '[]'::jsonb)
+		FROM license_keys l ORDER BY l.created_at DESC LIMIT $1
+	`, parseLimit(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list licenses"})
 		return
 	}
 	defer rows.Close()
 	type item struct {
-		ID               string     `json:"id"`
-		KeyCode          string     `json:"key_code"`
-		PlanTier         string     `json:"plan_tier"`
-		DurationDays     *int       `json:"duration_days"`
-		MaxRedemptions   int        `json:"max_redemptions"`
-		RedemptionsCount int        `json:"redemptions_count"`
-		Note             string     `json:"note"`
-		IsActive         bool       `json:"is_active"`
-		ExpiresAt        *time.Time `json:"expires_at"`
-		CreatedAt        time.Time  `json:"created_at"`
+		ID                string          `json:"id"`
+		KeyCode           string          `json:"key_code"`
+		PlanTier          string          `json:"plan_tier"`
+		DurationDays      *int            `json:"duration_days"`
+		MaxRedemptions    int             `json:"max_redemptions"`
+		RedemptionsCount  int             `json:"redemptions_count"`
+		Note              string          `json:"note"`
+		IsActive          bool            `json:"is_active"`
+		ExpiresAt         *time.Time      `json:"expires_at"`
+		CreatedAt         time.Time       `json:"created_at"`
+		RecentRedemptions json.RawMessage `json:"recent_redemptions"`
 	}
 	items := make([]item, 0)
 	for rows.Next() {
 		var x item
-		if err := rows.Scan(&x.ID, &x.KeyCode, &x.PlanTier, &x.DurationDays, &x.MaxRedemptions, &x.RedemptionsCount, &x.Note, &x.IsActive, &x.ExpiresAt, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.KeyCode, &x.PlanTier, &x.DurationDays, &x.MaxRedemptions, &x.RedemptionsCount, &x.Note, &x.IsActive, &x.ExpiresAt, &x.CreatedAt, &x.RecentRedemptions); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list licenses"})
 			return
 		}

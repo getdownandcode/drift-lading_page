@@ -172,7 +172,7 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 		subscriptionID = subscription.ID
 	}
 
-	_, err = s.pool.Exec(r.Context(), `
+	tag, err := s.pool.Exec(r.Context(), `
 		INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status,
 		  razorpay_subscription_id, razorpay_order_id, discount_code_id)
 		VALUES ($1, $2, $3, $4, 'created', NULLIF($5, ''), NULLIF($6, ''), $7)
@@ -185,6 +185,10 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 	`, claims.UserID, tier, currency, amount, subscriptionID, orderID, discountID(d))
 	if err != nil {
 		serverError(w, "save checkout", err)
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
 		return
 	}
 	response := map[string]any{"key_id": s.config.RazorpayKeyID, "plan_tier": tier, "currency": currency, "amount": amount, "amount_saved": saved}

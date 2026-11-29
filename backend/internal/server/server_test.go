@@ -179,7 +179,8 @@ func TestAdminGrantDoesNotOverwriteExistingPaidEntitlement(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID)
 	})
-	if _, err := pool.Exec(context.Background(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,razorpay_subscription_id) VALUES($1,'monthly','INR','active','subscription_preserve')`, userID); err != nil {
+	providerID := "subscription-preserve-" + userID
+	if _, err := pool.Exec(context.Background(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,razorpay_subscription_id) VALUES($1,'monthly','INR','active',$2)`, userID, providerID); err != nil {
 		t.Fatalf("insert existing subscription: %v", err)
 	}
 	claims := &auth.Claims{UserID: "admin-user", Email: "admin@example.test", Role: "admin"}
@@ -196,7 +197,40 @@ func TestAdminGrantDoesNotOverwriteExistingPaidEntitlement(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `SELECT plan_tier,status,COALESCE(razorpay_subscription_id,'') FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&plan, &status, &paymentID); err != nil {
 		t.Fatalf("read existing subscription: %v", err)
 	}
-	if plan != "monthly" || status != "active" || paymentID != "subscription_preserve" {
+	if plan != "monthly" || status != "active" || paymentID != providerID {
 		t.Fatalf("admin grant changed paid subscription: %s %s %s", plan, status, paymentID)
+	}
+}
+
+func TestAdminReadViewsExecuteAgainstPostgres(t *testing.T) {
+	dsn := os.Getenv("DRIFT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DRIFT_TEST_DATABASE_URL is not set")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open integration database: %v", err)
+	}
+	defer pool.Close()
+	cfg := &config.Config{AdminEmails: map[string]struct{}{"admin@example.test": {}}}
+	claims := &auth.Claims{UserID: "admin-user", Email: "admin@example.test", Role: "admin"}
+	handler := New(cfg, pool, staticVerifier{claims: claims}, nil).Handler()
+	for _, route := range []string{
+		"/v1/admin/overview",
+		"/v1/admin/trials?q=example&status=expiring_soon",
+		"/v1/admin/subscriptions",
+		"/v1/admin/licenses",
+		"/v1/admin/discounts",
+		"/v1/admin/releases",
+	} {
+		t.Run(route, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, route, nil)
+			request.Header.Set("Authorization", "Bearer admin-token")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }

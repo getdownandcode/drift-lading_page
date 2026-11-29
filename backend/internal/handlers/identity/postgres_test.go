@@ -60,6 +60,9 @@ func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
 	userID := testUser(t, pool)
 	code := fmt.Sprintf("auth-code-%d", time.Now().UnixNano())
 	machine := "machine-one"
+	if _, err := pool.Exec(context.Background(), `INSERT INTO trial_users(device_fingerprint,source,status,trial_ends_at) VALUES($1,'mac_app','active',now()+interval '14 days')`, machine); err != nil {
+		t.Fatalf("insert anonymous trial: %v", err)
+	}
 	_, err := pool.Exec(context.Background(), `INSERT INTO mac_auth_codes (user_id,code_hash,machine_id,device_name,expires_at) VALUES ($1,$2,$3,'Test Mac',now()+interval '5 minutes')`, userID, hashSecret(code), machine)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +77,9 @@ func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
 	}
 	var payload struct {
 		DeviceToken string `json:"device_token"`
+		Entitlement struct {
+			Status string `json:"status"`
+		} `json:"entitlement"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || payload.DeviceToken == "" {
 		t.Fatalf("expected device token in response: %v", err)
@@ -84,6 +90,13 @@ func TestExchangeConsumesOneTimeCodeAndHashesDeviceToken(t *testing.T) {
 	}
 	if storedHash != auth.HashDeviceToken(payload.DeviceToken) {
 		t.Fatal("database stored something other than the device token digest")
+	}
+	if payload.Entitlement.Status != "trial" {
+		t.Fatalf("expected anonymous trial to follow the account, got status %q", payload.Entitlement.Status)
+	}
+	var linkedUserID string
+	if err := pool.QueryRow(context.Background(), `SELECT user_id FROM trial_users WHERE device_fingerprint=$1`, machine).Scan(&linkedUserID); err != nil || linkedUserID != userID {
+		t.Fatalf("expected anonymous trial to link to account %q, got %q (err %v)", userID, linkedUserID, err)
 	}
 
 	reused := httptest.NewRecorder()

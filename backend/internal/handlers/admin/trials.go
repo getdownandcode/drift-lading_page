@@ -2,6 +2,7 @@ package admin
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,11 +22,20 @@ type trialItem struct {
 }
 
 func (h *Handler) listTrials(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("status")))
+	if status != "" && status != "active" && status != "expired" && status != "converted" && status != "revoked" && status != "expiring_soon" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid trial status filter"})
+		return
+	}
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	rows, err := h.pool.Query(r.Context(), `
 		SELECT id, user_id, device_fingerprint, email, source, status,
 		       trial_started_at, trial_ends_at, converted_at, created_at
-		FROM trial_users ORDER BY created_at DESC LIMIT $1
-	`, parseLimit(r))
+		FROM trial_users
+		WHERE ($2 = '' OR status = $2 OR ($2 = 'expiring_soon' AND status = 'active' AND trial_ends_at > now() AND trial_ends_at <= now() + interval '7 days'))
+		  AND ($3 = '' OR COALESCE(email,'') ILIKE '%' || $3 || '%' OR COALESCE(user_id,'') ILIKE '%' || $3 || '%' OR COALESCE(device_fingerprint,'') ILIKE '%' || $3 || '%')
+		ORDER BY created_at DESC LIMIT $1
+	`, parseLimit(r), status, search)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list trials"})
 		return
@@ -44,7 +54,25 @@ func (h *Handler) listTrials(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list trials"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"trials": items})
+	var buckets struct {
+		Active       int `json:"active"`
+		ExpiringSoon int `json:"expiring_soon"`
+		Expired      int `json:"expired"`
+		Converted    int `json:"converted"`
+		Revoked      int `json:"revoked"`
+	}
+	if err := h.pool.QueryRow(r.Context(), `
+		SELECT count(*) FILTER (WHERE status='active'),
+		       count(*) FILTER (WHERE status='active' AND trial_ends_at > now() AND trial_ends_at <= now() + interval '7 days'),
+		       count(*) FILTER (WHERE status='expired'),
+		       count(*) FILTER (WHERE status='converted'),
+		       count(*) FILTER (WHERE status='revoked')
+		FROM trial_users
+	`).Scan(&buckets.Active, &buckets.ExpiringSoon, &buckets.Expired, &buckets.Converted, &buckets.Revoked); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not summarize trials"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"trials": items, "status_buckets": buckets})
 }
 
 type convertTrialRequest struct {

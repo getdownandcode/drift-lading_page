@@ -71,13 +71,62 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	type trendPoint struct {
+		Day              time.Time `json:"day"`
+		Visitors         int64     `json:"visitors"`
+		Downloads        int64     `json:"downloads"`
+		Trials           int64     `json:"trials"`
+		TrialConversions int64     `json:"trial_conversions"`
+	}
+	trendRows, err := h.pool.Query(ctx, `
+		WITH days AS (
+		  SELECT generate_series(current_date - 29, current_date, interval '1 day')::date AS day
+		), event_daily AS (
+		  SELECT created_at::date AS day,
+		         count(DISTINCT session_key) FILTER (WHERE session_key IS NOT NULL) AS visitors,
+		         count(*) FILTER (WHERE event_name='download_trial_dmg') AS downloads
+		  FROM analytics_events WHERE created_at >= current_date - 29 GROUP BY created_at::date
+		), trial_daily AS (
+		  SELECT created_at::date AS day, count(*) AS trials FROM trial_users
+		  WHERE created_at >= current_date - 29 GROUP BY created_at::date
+		), conversion_daily AS (
+		  SELECT converted_at::date AS day, count(*) AS conversions FROM trial_users
+		  WHERE converted_at >= current_date - 29 GROUP BY converted_at::date
+		)
+		SELECT days.day, COALESCE(event_daily.visitors,0), COALESCE(event_daily.downloads,0),
+		       COALESCE(trial_daily.trials,0), COALESCE(conversion_daily.conversions,0)
+		FROM days LEFT JOIN event_daily USING(day) LEFT JOIN trial_daily USING(day)
+		LEFT JOIN conversion_daily USING(day) ORDER BY days.day
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load daily trend"})
+		return
+	}
+	dailyTrend := make([]trendPoint, 0, 30)
+	for trendRows.Next() {
+		var point trendPoint
+		if err := trendRows.Scan(&point.Day, &point.Visitors, &point.Downloads, &point.Trials, &point.TrialConversions); err != nil {
+			trendRows.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load daily trend"})
+			return
+		}
+		dailyTrend = append(dailyTrend, point)
+	}
+	if err := trendRows.Err(); err != nil {
+		trendRows.Close()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load daily trend"})
+		return
+	}
+	trendRows.Close()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"visitors": totals.Visitors, "downloads": totals.Downloads,
 		"total_trials": totals.Trials, "active_trials": totals.ActiveTrials,
 		"converted_trials": totals.Converted, "conversion_rate": conversionRate(totals.Converted, totals.Trials),
 		"active_pro_subscribers": totals.ActivePro, "mrr_minor": mrr,
 		"arr_minor":          map[string]int64{"inr": mrr.INR * 12, "usd": mrr.USD * 12},
-		"recent_transitions": transitions,
+		"recent_transitions": transitions, "daily_trend": dailyTrend,
+		"funnel": map[string]int64{"visitors": totals.Visitors, "downloads": totals.Downloads, "trials": totals.Trials, "converted_trials": totals.Converted, "active_pro_subscribers": totals.ActivePro},
 	})
 }
 

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -13,7 +14,11 @@ func (h *Handler) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.pool.Query(r.Context(), `
 		SELECT p.id, p.user_id, u.email, p.plan_tier, p.currency, p.amount_minor,
 		       p.status, p.current_period_start, p.current_period_end,
-		       p.converted_from_trial_id, p.created_at
+		       p.converted_from_trial_id, p.created_at,
+		       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',d.id,'machine_id',d.machine_id,'device_name',d.device_name,'last_seen_at',d.last_seen_at) ORDER BY d.last_seen_at DESC)
+		                 FROM devices d WHERE d.user_id=p.user_id AND d.revoked_at IS NULL), '[]'::jsonb),
+		       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',st.id,'from_state',st.from_state,'to_state',st.to_state,'trigger_source',st.trigger_source,'created_at',st.created_at) ORDER BY st.created_at DESC)
+		                 FROM subscription_transitions st WHERE st.pro_subscription_id=p.id), '[]'::jsonb)
 		FROM pro_subscriptions p JOIN "user" u ON u.id=p.user_id
 		ORDER BY p.created_at DESC LIMIT $1
 	`, parseLimit(r))
@@ -23,22 +28,24 @@ func (h *Handler) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type item struct {
-		ID          string     `json:"id"`
-		UserID      string     `json:"user_id"`
-		Email       string     `json:"email"`
-		PlanTier    string     `json:"plan_tier"`
-		Currency    string     `json:"currency"`
-		AmountMinor int        `json:"amount_minor"`
-		Status      string     `json:"status"`
-		PeriodStart *time.Time `json:"current_period_start"`
-		PeriodEnd   *time.Time `json:"current_period_end"`
-		TrialID     *string    `json:"converted_from_trial_id"`
-		CreatedAt   time.Time  `json:"created_at"`
+		ID            string          `json:"id"`
+		UserID        string          `json:"user_id"`
+		Email         string          `json:"email"`
+		PlanTier      string          `json:"plan_tier"`
+		Currency      string          `json:"currency"`
+		AmountMinor   int             `json:"amount_minor"`
+		Status        string          `json:"status"`
+		PeriodStart   *time.Time      `json:"current_period_start"`
+		PeriodEnd     *time.Time      `json:"current_period_end"`
+		TrialID       *string         `json:"converted_from_trial_id"`
+		CreatedAt     time.Time       `json:"created_at"`
+		ActiveDevices json.RawMessage `json:"active_devices"`
+		Transitions   json.RawMessage `json:"transitions"`
 	}
 	items := make([]item, 0)
 	for rows.Next() {
 		var value item
-		if err := rows.Scan(&value.ID, &value.UserID, &value.Email, &value.PlanTier, &value.Currency, &value.AmountMinor, &value.Status, &value.PeriodStart, &value.PeriodEnd, &value.TrialID, &value.CreatedAt); err != nil {
+		if err := rows.Scan(&value.ID, &value.UserID, &value.Email, &value.PlanTier, &value.Currency, &value.AmountMinor, &value.Status, &value.PeriodStart, &value.PeriodEnd, &value.TrialID, &value.CreatedAt, &value.ActiveDevices, &value.Transitions); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list subscriptions"})
 			return
 		}
