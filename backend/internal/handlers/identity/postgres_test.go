@@ -179,8 +179,8 @@ func TestExchangePreservesAdminExtendedAnonymousTrialExpiry(t *testing.T) {
 	machine := fmt.Sprintf("machine-anon-extension-%d", time.Now().UnixNano())
 	var accountEnd time.Time
 	if err := pool.QueryRow(context.Background(), `
-		INSERT INTO trial_users(user_id,source,status,trial_ends_at)
-		VALUES($1,'web','active',now()+interval '14 days') RETURNING trial_ends_at
+		INSERT INTO trial_users(user_id,source,status,trial_started_at,trial_ends_at)
+		VALUES($1,'web','expired',now()-interval '15 days',now()-interval '1 day') RETURNING trial_ends_at
 	`, userID).Scan(&accountEnd); err != nil {
 		t.Fatalf("insert linked web trial: %v", err)
 	}
@@ -212,11 +212,15 @@ func TestExchangePreservesAdminExtendedAnonymousTrialExpiry(t *testing.T) {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var mergedEnd time.Time
-	if err := pool.QueryRow(context.Background(), `SELECT trial_ends_at FROM trial_users WHERE user_id=$1`, userID).Scan(&mergedEnd); err != nil {
+	var mergedStatus string
+	if err := pool.QueryRow(context.Background(), `SELECT trial_ends_at,status FROM trial_users WHERE user_id=$1`, userID).Scan(&mergedEnd, &mergedStatus); err != nil {
 		t.Fatal(err)
 	}
 	if !mergedEnd.Equal(anonymousEnd) || !mergedEnd.After(accountEnd) {
 		t.Fatalf("expected explicit anonymous trial extension %s to be retained after the account expiry %s; got %s", anonymousEnd, accountEnd, mergedEnd)
+	}
+	if mergedStatus != "active" {
+		t.Fatalf("expected active Mac trial to restore the merged entitlement, got %q", mergedStatus)
 	}
 }
 

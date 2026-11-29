@@ -85,7 +85,7 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		mergedEnd = anonymousEnd
 	}
 	mergedStatus := "expired"
-	if accountStatus == "active" && mergedEnd.After(time.Now()) {
+	if (accountStatus == "active" || anonymousStatus == "active") && mergedEnd.After(time.Now()) {
 		mergedStatus = "active"
 	}
 	if _, err := tx.Exec(ctx, `
