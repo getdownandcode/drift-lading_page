@@ -84,16 +84,17 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 	case anonymousEnd.Before(mergedEnd):
 		mergedEnd = anonymousEnd
 	}
-	mergedStatus := "expired"
-	if (accountStatus == "active" || anonymousStatus == "active") && mergedEnd.After(time.Now()) {
-		mergedStatus = "active"
-	}
-	if _, err := tx.Exec(ctx, `
+	var mergedStatus string
+	err = tx.QueryRow(ctx, `
 		UPDATE trial_users
 		SET device_fingerprint=COALESCE(device_fingerprint,$2), email=COALESCE(email,$3),
-		    trial_started_at=$4, trial_ends_at=$5, status=$6, updated_at=now()
+		    trial_started_at=$4, trial_ends_at=$5,
+		    status=CASE WHEN ($6='active' OR $7='active') AND $5>now() THEN 'active' ELSE 'expired' END,
+		    updated_at=now()
 		WHERE id=$1::uuid
-	`, accountTrialID, fingerprint, email, mergedStart, mergedEnd, mergedStatus); err != nil {
+		RETURNING status
+	`, accountTrialID, fingerprint, email, mergedStart, mergedEnd, accountStatus, anonymousStatus).Scan(&mergedStatus)
+	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
