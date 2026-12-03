@@ -23,11 +23,15 @@ func (h *Handler) RedeemLicense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := ""
-	machineID := ""
+	machineID := strings.TrimSpace(input.MachineID)
 	if claims := auth.ClaimsFromContext(r); claims != nil {
 		userID = claims.UserID
 	}
 	if device := auth.DeviceClaimsFromContext(r); device != nil {
+		if machineID != "" && machineID != device.MachineID {
+			writeError(w, http.StatusForbidden, "machine_id does not match calling device")
+			return
+		}
 		userID = device.UserID
 		machineID = device.MachineID
 	}

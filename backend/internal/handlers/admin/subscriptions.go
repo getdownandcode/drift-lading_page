@@ -12,7 +12,7 @@ import (
 
 func (h *Handler) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.pool.Query(r.Context(), `
-		SELECT p.id, p.user_id, u.email, p.plan_tier, p.currency, p.amount_minor,
+		SELECT p.id, p.user_id, COALESCE(u.email, ''), p.plan_tier, p.currency, p.amount_minor,
 		       p.status, p.current_period_start, p.current_period_end,
 		       p.converted_from_trial_id, p.created_at,
 		       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',d.id,'machine_id',d.machine_id,'device_name',d.device_name,'last_seen_at',d.last_seen_at) ORDER BY d.last_seen_at DESC)
@@ -95,7 +95,7 @@ func (h *Handler) grantSubscription(w http.ResponseWriter, r *http.Request) {
 	if input.PlanTier == "lifetime" || input.DurationDays == 0 {
 		err = tx.QueryRow(r.Context(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,max_devices) VALUES($1,$2,$3,'active',now(),NULL,3) ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,amount_minor=0,status='active',current_period_start=now(),current_period_end=NULL,updated_at=now() RETURNING id`, input.UserID, input.PlanTier, input.Currency).Scan(&id)
 	} else {
-		err = tx.QueryRow(r.Context(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,max_devices) VALUES($1,$2,$3,'active',now(),now()+($4::text || ' days')::interval,3) ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,amount_minor=0,status='active',current_period_start=now(),current_period_end=excluded.current_period_end,updated_at=now() RETURNING id`, input.UserID, input.PlanTier, input.Currency, input.DurationDays).Scan(&id)
+		err = tx.QueryRow(r.Context(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,max_devices) VALUES($1,$2,$3,'active',now(),now()+make_interval(days => $4),3) ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,amount_minor=0,status='active',current_period_start=now(),current_period_end=excluded.current_period_end,updated_at=now() RETURNING id`, input.UserID, input.PlanTier, input.Currency, input.DurationDays).Scan(&id)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not grant subscription"})

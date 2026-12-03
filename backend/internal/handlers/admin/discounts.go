@@ -96,6 +96,14 @@ func (h *Handler) createDiscount(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max_redemptions must be positive"})
 		return
 	}
+	if input.RazorpayOfferID != nil {
+		trimmed := strings.TrimSpace(*input.RazorpayOfferID)
+		if trimmed == "" {
+			input.RazorpayOfferID = nil
+		} else {
+			input.RazorpayOfferID = &trimmed
+		}
+	}
 	var id string
 	err := h.pool.QueryRow(r.Context(), `INSERT INTO discounts(code,description,discount_type,percent_off,amount_minor,currency,razorpay_offer_id,max_redemptions,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, input.Code, strings.TrimSpace(input.Description), input.DiscountType, input.PercentOff, input.AmountMinor, input.Currency, input.RazorpayOfferID, input.MaxRedemptions, input.ExpiresAt, adminUserID(r)).Scan(&id)
 	if err != nil {

@@ -45,7 +45,8 @@ type exchangeRequest struct {
 }
 
 type redeemRequest struct {
-	KeyCode string `json:"key_code"`
+	KeyCode   string `json:"key_code"`
+	MachineID string `json:"machine_id"`
 }
 
 // RegisterTrial is idempotent per opaque device fingerprint and never creates paid state.
@@ -64,7 +65,12 @@ func (h *Handler) RegisterTrial(w http.ResponseWriter, r *http.Request) {
 	err := h.pool.QueryRow(r.Context(), `
 		INSERT INTO trial_users (device_fingerprint, source, status, trial_ends_at)
 		VALUES ($1, 'mac_app', 'active', now() + interval '14 days')
-		ON CONFLICT (device_fingerprint) DO UPDATE SET updated_at = now()
+		ON CONFLICT (device_fingerprint) DO UPDATE SET
+			status = CASE
+				WHEN trial_users.status = 'active' AND trial_users.trial_ends_at <= now() THEN 'expired'
+				ELSE trial_users.status
+			END,
+			updated_at = now()
 		RETURNING id::text, status, trial_started_at, trial_ends_at
 	`, fingerprint).Scan(&id, &status, &started, &ends)
 	if err != nil {

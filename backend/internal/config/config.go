@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"strings"
@@ -11,6 +12,11 @@ import (
 type Config struct {
 	Port                   string
 	DatabaseURL            string
+	ClerkPublishableKey    string
+	ClerkSecretKey         string
+	ClerkJWKSURL           string
+	ClerkIssuer            string
+	ClerkAudience          string
 	BetterAuthJWKSURL      string
 	BetterAuthIssuer       string
 	BetterAuthAudience     string
@@ -42,9 +48,26 @@ func Load(envFiles ...string) (*Config, error) {
 		}
 	}
 
+	pubKey := strings.TrimSpace(os.Getenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY"))
+	clerkIssuer := strings.TrimSpace(os.Getenv("CLERK_ISSUER"))
+	clerkJWKS := strings.TrimSpace(os.Getenv("CLERK_JWKS_URL"))
+	if domain := decodeClerkDomain(pubKey); domain != "" {
+		if clerkIssuer == "" {
+			clerkIssuer = "https://" + domain
+		}
+		if clerkJWKS == "" {
+			clerkJWKS = "https://" + domain + "/.well-known/jwks.json"
+		}
+	}
+
 	cfg := &Config{
 		Port:                   envOrDefault("GO_BACKEND_PORT", "8080"),
 		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		ClerkPublishableKey:    pubKey,
+		ClerkSecretKey:         strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
+		ClerkJWKSURL:           clerkJWKS,
+		ClerkIssuer:            clerkIssuer,
+		ClerkAudience:          strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
 		BetterAuthJWKSURL:      envOrDefault("BETTER_AUTH_JWKS_URL", "http://127.0.0.1:3000/api/auth/jwks"),
 		BetterAuthIssuer:       strings.TrimSpace(os.Getenv("BETTER_AUTH_URL")),
 		BetterAuthAudience:     strings.TrimSpace(os.Getenv("BETTER_AUTH_AUDIENCE")),
@@ -64,6 +87,66 @@ func Load(envFiles ...string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// JWKSURL returns the active JWKS endpoint, preferring Clerk over legacy Better Auth fallback.
+func (c *Config) JWKSURL() string {
+	if c == nil {
+		return ""
+	}
+	return firstNonEmpty(c.ClerkJWKSURL, c.BetterAuthJWKSURL)
+}
+
+// Issuer returns the expected JWT issuer, preferring Clerk over legacy Better Auth fallback.
+func (c *Config) Issuer() string {
+	if c == nil {
+		return ""
+	}
+	return firstNonEmpty(c.ClerkIssuer, c.BetterAuthIssuer)
+}
+
+// Audience returns the expected JWT audience, preferring Clerk over legacy Better Auth fallback.
+func (c *Config) Audience() string {
+	if c == nil {
+		return ""
+	}
+	return firstNonEmpty(c.ClerkAudience, c.BetterAuthAudience)
+}
+
+func decodeClerkDomain(publishableKey string) string {
+	encoded := strings.TrimSpace(publishableKey)
+	switch {
+	case strings.HasPrefix(encoded, "pk_test_"):
+		encoded = strings.TrimPrefix(encoded, "pk_test_")
+	case strings.HasPrefix(encoded, "pk_live_"):
+		encoded = strings.TrimPrefix(encoded, "pk_live_")
+	default:
+		return ""
+	}
+	if encoded == "" {
+		return ""
+	}
+	var decoded []byte
+	var err error
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		decoded, err = enc.DecodeString(encoded)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return ""
+	}
+	domain := strings.TrimSuffix(strings.TrimSpace(string(decoded)), "$")
+	if domain == "" || strings.ContainsAny(domain, " \t\r\n/") || !strings.Contains(domain, ".") {
+		return ""
+	}
+	return domain
 }
 
 // ValidateRuntime ensures required production settings for starting the HTTP server are present.

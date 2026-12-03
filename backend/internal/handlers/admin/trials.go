@@ -93,7 +93,7 @@ func (h *Handler) convertTrial(w http.ResponseWriter, r *http.Request) {
 	if input.Currency == "" {
 		input.Currency = "INR"
 	}
-	if input.PlanTier != "admin_grant" || (input.Currency != "INR" && input.Currency != "USD") || input.DurationDays < 0 || input.DurationDays > 36500 {
+	if (input.PlanTier != "admin_grant" && input.PlanTier != "monthly" && input.PlanTier != "yearly" && input.PlanTier != "lifetime") || (input.Currency != "INR" && input.Currency != "USD") || input.DurationDays < 0 || input.DurationDays > 36500 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid grant details"})
 		return
 	}
@@ -132,24 +132,24 @@ func (h *Handler) convertTrial(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var subscriptionID string
-	if input.DurationDays > 0 {
+	if input.PlanTier != "lifetime" && input.DurationDays > 0 {
 		err = tx.QueryRow(r.Context(), `
 			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id)
-			VALUES ($1,'admin_grant',$2,'active',now(),now()+($3::text || ' days')::interval,$4)
-			ON CONFLICT(user_id) DO UPDATE SET plan_tier='admin_grant',currency=excluded.currency,status='active',
+			VALUES ($1,$2,$3,'active',now(),now()+make_interval(days => $4),$5)
+			ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,status='active',
 			 current_period_start=now(),current_period_end=excluded.current_period_end,
 			 converted_from_trial_id=excluded.converted_from_trial_id,updated_at=now()
 			RETURNING id
-		`, userID, input.Currency, input.DurationDays, trialID).Scan(&subscriptionID)
+		`, userID, input.PlanTier, input.Currency, input.DurationDays, trialID).Scan(&subscriptionID)
 	} else {
 		err = tx.QueryRow(r.Context(), `
 			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id)
-			VALUES ($1,'admin_grant',$2,'active',now(),NULL,$3)
-			ON CONFLICT(user_id) DO UPDATE SET plan_tier='admin_grant',currency=excluded.currency,status='active',
+			VALUES ($1,$2,$3,'active',now(),NULL,$4)
+			ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,status='active',
 			 current_period_start=now(),current_period_end=NULL,
 			 converted_from_trial_id=excluded.converted_from_trial_id,updated_at=now()
 			RETURNING id
-		`, userID, input.Currency, trialID).Scan(&subscriptionID)
+		`, userID, input.PlanTier, input.Currency, trialID).Scan(&subscriptionID)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not grant subscription"})
@@ -184,6 +184,7 @@ func (h *Handler) extendTrial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id, fromState string
+	var trialUserID *string
 	var ends time.Time
 	tx, err := h.pool.Begin(r.Context())
 	if err != nil {
@@ -191,10 +192,10 @@ func (h *Handler) extendTrial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	err = tx.QueryRow(r.Context(), `SELECT status FROM trial_users WHERE id=$1 AND status IN ('active','expired') FOR UPDATE`, pathID(r)).Scan(&fromState)
+	err = tx.QueryRow(r.Context(), `SELECT status, user_id FROM trial_users WHERE id=$1 AND status IN ('active','expired') FOR UPDATE`, pathID(r)).Scan(&fromState, &trialUserID)
 	if err == nil {
 		err = tx.QueryRow(r.Context(), `
-			UPDATE trial_users SET trial_ends_at=GREATEST(trial_ends_at,now())+($2::text || ' days')::interval,status='active',updated_at=now()
+			UPDATE trial_users SET trial_ends_at=GREATEST(trial_ends_at,now())+make_interval(days => $2),status='active',updated_at=now()
 			WHERE id=$1 RETURNING id,trial_ends_at
 		`, pathID(r), input.Days).Scan(&id, &ends)
 	}
@@ -207,9 +208,9 @@ func (h *Handler) extendTrial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err = tx.Exec(r.Context(), `
-		INSERT INTO subscription_transitions(trial_user_id,from_state,to_state,trigger_source,actor_user_id)
-		VALUES($1,$2,'active','admin_extend',$3)
-	`, id, fromState, adminUserID(r))
+		INSERT INTO subscription_transitions(user_id,trial_user_id,from_state,to_state,trigger_source,actor_user_id)
+		VALUES($1,$2,$3,'active','admin_extend',$4)
+	`, trialUserID, id, fromState, adminUserID(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not record trial extension"})
 		return

@@ -87,7 +87,7 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.payments == nil || !s.payments.IsConfigured() || s.config == nil || s.config.RazorpayKeyID == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "billing is not configured"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"configured": false, "error": "billing is not configured"})
 		return
 	}
 	var input checkoutRequest
@@ -118,9 +118,11 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var currentStatus string
-	statusErr := s.pool.QueryRow(r.Context(), `SELECT status FROM pro_subscriptions WHERE user_id = $1`, claims.UserID).Scan(&currentStatus)
-	if statusErr == nil && (currentStatus == "active" || currentStatus == "past_due") {
+	var currentPlan, currentStatus string
+	statusErr := s.pool.QueryRow(r.Context(), `SELECT plan_tier, status FROM pro_subscriptions WHERE user_id = $1`, claims.UserID).Scan(&currentPlan, &currentStatus)
+	isUpgradeToLifetime := statusErr == nil && (currentStatus == "active" || currentStatus == "past_due") &&
+		tier == razorpay.TierLifetime && (currentPlan == razorpay.TierMonthly || currentPlan == razorpay.TierYearly)
+	if statusErr == nil && (currentStatus == "active" || currentStatus == "past_due") && !isUpgradeToLifetime {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
 		return
 	}
@@ -172,26 +174,42 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 		subscriptionID = subscription.ID
 	}
 
-	tag, err := s.pool.Exec(r.Context(), `
-		INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status,
-		  razorpay_subscription_id, razorpay_order_id, discount_code_id)
-		VALUES ($1, $2, $3, $4, 'created', NULLIF($5, ''), NULLIF($6, ''), $7)
-		ON CONFLICT (user_id) DO UPDATE SET plan_tier = EXCLUDED.plan_tier,
-		  currency = EXCLUDED.currency, amount_minor = EXCLUDED.amount_minor,
-		  status = 'created', razorpay_subscription_id = EXCLUDED.razorpay_subscription_id,
-		  razorpay_order_id = EXCLUDED.razorpay_order_id, discount_code_id = EXCLUDED.discount_code_id,
-		  updated_at = now()
-		WHERE pro_subscriptions.status NOT IN ('active', 'past_due')
-	`, claims.UserID, tier, currency, amount, subscriptionID, orderID, discountID(d))
-	if err != nil {
-		serverError(w, "save checkout", err)
-		return
+	if isUpgradeToLifetime {
+		tag, execErr := s.pool.Exec(r.Context(), `
+			UPDATE pro_subscriptions
+			SET razorpay_order_id = $2, discount_code_id = COALESCE($3, discount_code_id), updated_at = now()
+			WHERE user_id = $1 AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly')
+		`, claims.UserID, orderID, discountID(d))
+		if execErr != nil {
+			serverError(w, "save upgrade checkout", execErr)
+			return
+		}
+		if tag.RowsAffected() != 1 {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "subscription changed during checkout"})
+			return
+		}
+	} else {
+		tag, execErr := s.pool.Exec(r.Context(), `
+			INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status,
+			  razorpay_subscription_id, razorpay_order_id, discount_code_id)
+			VALUES ($1, $2, $3, $4, 'created', NULLIF($5, ''), NULLIF($6, ''), $7)
+			ON CONFLICT (user_id) DO UPDATE SET plan_tier = EXCLUDED.plan_tier,
+			  currency = EXCLUDED.currency, amount_minor = EXCLUDED.amount_minor,
+			  status = 'created', razorpay_subscription_id = EXCLUDED.razorpay_subscription_id,
+			  razorpay_order_id = EXCLUDED.razorpay_order_id, discount_code_id = EXCLUDED.discount_code_id,
+			  updated_at = now()
+			WHERE pro_subscriptions.status NOT IN ('active', 'past_due')
+		`, claims.UserID, tier, currency, amount, subscriptionID, orderID, discountID(d))
+		if execErr != nil {
+			serverError(w, "save checkout", execErr)
+			return
+		}
+		if tag.RowsAffected() != 1 {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
+			return
+		}
 	}
-	if tag.RowsAffected() != 1 {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
-		return
-	}
-	response := map[string]any{"key_id": s.config.RazorpayKeyID, "plan_tier": tier, "currency": currency, "amount": amount, "amount_saved": saved}
+	response := map[string]any{"configured": true, "key_id": s.config.RazorpayKeyID, "plan_tier": tier, "currency": currency, "amount": amount, "amount_saved": saved, "upgrade": isUpgradeToLifetime}
 	if subscriptionID != "" {
 		response["subscription_id"] = subscriptionID
 	} else {
@@ -235,6 +253,20 @@ func (s *Service) Verify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid checkout signature"})
 		return
 	}
+	if input.OrderID != "" {
+		var upgradeMatches bool
+		checkErr := s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(
+				SELECT 1 FROM pro_subscriptions
+				WHERE user_id = $1 AND razorpay_order_id = $2
+				  AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly')
+			)
+		`, claims.UserID, input.OrderID).Scan(&upgradeMatches)
+		if checkErr == nil && upgradeMatches {
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "upgrading", "message": "lifetime upgrade confirmation is being finalized"})
+			return
+		}
+	}
 	query := "UPDATE pro_subscriptions SET status = 'authenticated', razorpay_payment_id = $1, updated_at = now() WHERE user_id = $2 AND " + column + " = $3 AND status = 'created'"
 	tag, err := s.pool.Exec(r.Context(), query, input.PaymentID, claims.UserID, id)
 	if err != nil {
@@ -269,7 +301,7 @@ func (s *Service) Cancel(w http.ResponseWriter, r *http.Request) {
 	}
 	var dbSubscriptionID string
 	var currentStatus string
-	err := s.pool.QueryRow(r.Context(), `SELECT razorpay_subscription_id, status FROM pro_subscriptions WHERE user_id = $1`, claims.UserID).Scan(&dbSubscriptionID, &currentStatus)
+	err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(razorpay_subscription_id, ''), status FROM pro_subscriptions WHERE user_id = $1`, claims.UserID).Scan(&dbSubscriptionID, &currentStatus)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (dbSubscriptionID == "" || dbSubscriptionID != strings.TrimSpace(input.SubscriptionID)) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subscription not found"})
 		return

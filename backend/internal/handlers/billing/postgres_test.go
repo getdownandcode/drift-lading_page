@@ -12,6 +12,7 @@ import (
 
 	"drift-backend/internal/auth"
 	"drift-backend/internal/config"
+	"drift-backend/internal/razorpay"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -116,5 +117,183 @@ func TestDiscountValidationUsesActiveUnexpiredCoupon(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), `"amount_saved_minor":3980`) {
 		t.Fatalf("expected 20 percent monthly INR discount, got %s", recorder.Body.String())
+	}
+}
+
+type stubRazorpayClient struct {
+	configured bool
+	orderID    string
+	cancelled  []string
+}
+
+func (s *stubRazorpayClient) IsConfigured() bool { return s.configured }
+func (s *stubRazorpayClient) CreateSubscription(context.Context, razorpay.CreateSubscriptionRequest) (*razorpay.SubscriptionResponse, error) {
+	return &razorpay.SubscriptionResponse{ID: "sub_stub"}, nil
+}
+func (s *stubRazorpayClient) CreateOrder(_ context.Context, req razorpay.CreateOrderRequest) (*razorpay.OrderResponse, error) {
+	return &razorpay.OrderResponse{ID: s.orderID, Amount: req.Amount, Currency: req.Currency, Status: "created"}, nil
+}
+func (s *stubRazorpayClient) CancelSubscription(_ context.Context, id string, _ bool) (*razorpay.SubscriptionResponse, error) {
+	s.cancelled = append(s.cancelled, id)
+	return &razorpay.SubscriptionResponse{ID: id, Status: "cancelled"}, nil
+}
+
+func TestCheckoutUnconfiguredIncludesConfiguredFalse(t *testing.T) {
+	service := New(&config.Config{}, nil, &stubRazorpayClient{configured: false}, nil)
+	claims := &auth.Claims{UserID: "u-unconf", Email: "u@example.test", Role: "user"}
+	req := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"lifetime","currency":"USD"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Checkout)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when database/razorpay unconfigured, got %d", rec.Code)
+	}
+	serviceWithDB := New(&config.Config{}, &pgxpool.Pool{}, &stubRazorpayClient{configured: false}, nil)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"lifetime","currency":"USD"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(serviceWithDB.Checkout)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"configured":false`) {
+		t.Fatalf("expected 503 with configured:false, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUpgradeMonthlyToLifetimeCheckoutAndWebhook(t *testing.T) {
+	dsn := os.Getenv("DRIFT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set DRIFT_TEST_DATABASE_URL to run billing integration tests")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open integration database: %v", err)
+	}
+	defer pool.Close()
+
+	ts := time.Now().UnixNano()
+	userID := fmt.Sprintf("upgrade-test-%d", ts)
+	oldSubID := fmt.Sprintf("sub-old-%d", ts)
+	orderID := fmt.Sprintf("order-up-%d", ts)
+	payID := fmt.Sprintf("pay-up-%d", ts)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "user" (id,name,email) VALUES ($1,'Upgrade Test',$2)`, userID, userID+"@example.test"); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM pro_subscriptions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID)
+	})
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO pro_subscriptions(user_id,plan_tier,currency,amount_minor,status,razorpay_subscription_id,current_period_start,current_period_end)
+		VALUES($1,'monthly','USD',399,'active',$2,now(),now()+interval '30 days')
+	`, userID, oldSubID); err != nil {
+		t.Fatalf("insert active monthly subscription: %v", err)
+	}
+
+	payments := &stubRazorpayClient{configured: true, orderID: orderID}
+	cfg := &config.Config{RazorpayKeyID: "rzp_test_123", RazorpayKeySecret: "rzp_secret_123", RazorpayWebhookSecret: "whsec_upgrade"}
+	service := New(cfg, pool, payments, nil)
+	claims := &auth.Claims{UserID: userID, Email: userID + "@example.test", Role: "user"}
+
+	// 1. Checkout lifetime upgrade while keeping existing monthly active
+	req := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"lifetime","currency":"USD"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Checkout)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), orderID) {
+		t.Fatalf("expected 201 upgrade checkout, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var midPlan, midStatus string
+	_ = pool.QueryRow(context.Background(), `SELECT plan_tier,status FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&midPlan, &midStatus)
+	if midPlan != "monthly" || midStatus != "active" {
+		t.Fatalf("expected monthly active preserved before payment, got %s/%s", midPlan, midStatus)
+	}
+
+	// 2. Verify checkout signature -> 202 upgrading
+	sig := sign([]byte(orderID+"|"+payID), cfg.RazorpayKeySecret)
+	verifyReq := httptest.NewRequest(http.MethodPost, "/v1/billing/verify", strings.NewReader(fmt.Sprintf(`{"razorpay_order_id":%q,"razorpay_payment_id":%q,"razorpay_signature":%q}`, orderID, payID, sig)))
+	verifyReq.Header.Set("Authorization", "Bearer tok")
+	rec = httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Verify)).ServeHTTP(rec, verifyReq)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on upgrade verify, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Authoritative webhook -> upgrades to lifetime, clears period_end, cancels old sub
+	raw := []byte(fmt.Sprintf(`{"event":"order.paid","payload":{"order":{"entity":{"id":%q,"amount":4900,"currency":"USD"}},"payment":{"entity":{"id":%q,"order_id":%q,"amount":4900,"currency":"USD"}}}}`, orderID, payID, orderID))
+	whReq := httptest.NewRequest(http.MethodPost, "/v1/webhooks/razorpay", strings.NewReader(string(raw)))
+	whReq.Header.Set("X-Razorpay-Signature", sign(raw, cfg.RazorpayWebhookSecret))
+	rec = httptest.NewRecorder()
+	service.Webhook(rec, whReq)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on upgrade webhook, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var finalPlan, finalStatus string
+	var periodEnd *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT plan_tier,status,current_period_end FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&finalPlan, &finalStatus, &periodEnd); err != nil {
+		t.Fatalf("read upgraded subscription: %v", err)
+	}
+	if finalPlan != "lifetime" || finalStatus != "active" || periodEnd != nil {
+		t.Fatalf("expected active lifetime with null period_end, got %s/%s/%v", finalPlan, finalStatus, periodEnd)
+	}
+	if len(payments.cancelled) != 1 || payments.cancelled[0] != oldSubID {
+		t.Fatalf("expected old subscription %q to be cancelled, got %v", oldSubID, payments.cancelled)
+	}
+}
+
+func TestWebhookLifecycleCancelledAndHalted(t *testing.T) {
+	dsn := os.Getenv("DRIFT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set DRIFT_TEST_DATABASE_URL to run billing integration tests")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open integration database: %v", err)
+	}
+	defer pool.Close()
+
+	ts := time.Now().UnixNano()
+	userID := fmt.Sprintf("lifecycle-test-%d", ts)
+	subID := fmt.Sprintf("sub-life-%d", ts)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "user" (id,name,email) VALUES ($1,'Life Test',$2)`, userID, userID+"@example.test"); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM pro_subscriptions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID)
+	})
+	if _, err := pool.Exec(context.Background(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,razorpay_subscription_id) VALUES($1,'monthly','USD','active',$2)`, userID, subID); err != nil {
+		t.Fatalf("insert subscription: %v", err)
+	}
+
+	secret := "whsec_life"
+	service := New(&config.Config{RazorpayWebhookSecret: secret}, pool, nil, nil)
+	send := func(ev string) {
+		raw := []byte(fmt.Sprintf(`{"event":%q,"payload":{"subscription":{"entity":{"id":%q}}}}`, ev, subID))
+		req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/razorpay", strings.NewReader(string(raw)))
+		req.Header.Set("X-Razorpay-Signature", sign(raw, secret))
+		rec := httptest.NewRecorder()
+		service.Webhook(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204 for %s, got %d: %s", ev, rec.Code, rec.Body.String())
+		}
+	}
+
+	send("subscription.halted")
+	var status string
+	_ = pool.QueryRow(context.Background(), `SELECT status FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&status)
+	if status != "past_due" {
+		t.Fatalf("expected past_due after subscription.halted, got %q", status)
+	}
+
+	send("subscription.cancelled")
+	_ = pool.QueryRow(context.Background(), `SELECT status FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&status)
+	if status != "cancelled" {
+		t.Fatalf("expected cancelled after subscription.cancelled, got %q", status)
 	}
 }

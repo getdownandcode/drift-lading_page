@@ -26,7 +26,7 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 	}
 
 	var email string
-	if err := tx.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, userID).Scan(&email); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(email, '') FROM "user" WHERE id=$1`, userID).Scan(&email); err != nil {
 		return err
 	}
 	var accountTrialID, accountStatus string
@@ -36,7 +36,7 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 		FROM trial_users WHERE user_id=$1 FOR UPDATE
 	`, userID).Scan(&accountTrialID, &accountStatus, &accountStart, &accountEnd)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := tx.Exec(ctx, `UPDATE trial_users SET user_id=$1,email=$2,updated_at=now() WHERE id=$3::uuid`, userID, email, anonymousID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE trial_users SET user_id=$1,email=NULLIF($2, ''),updated_at=now() WHERE id=$3::uuid`, userID, email, anonymousID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -87,7 +87,7 @@ func linkAnonymousTrial(ctx context.Context, tx pgx.Tx, userID, machineID string
 	var mergedStatus string
 	err = tx.QueryRow(ctx, `
 		UPDATE trial_users
-		SET device_fingerprint=COALESCE(device_fingerprint,$2), email=COALESCE(email,$3),
+		SET device_fingerprint=COALESCE(device_fingerprint,$2), email=COALESCE(email, NULLIF($3, '')),
 		    trial_started_at=$4, trial_ends_at=$5,
 		    status=CASE WHEN ($6='active' OR $7='active') AND $5>now() THEN 'active' ELSE 'expired' END,
 		    updated_at=now()

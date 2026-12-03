@@ -41,9 +41,9 @@ func main() {
 	}
 	defer pool.Close()
 
-	verifier, err := auth.NewJWKSVerifier(ctx, cfg.BetterAuthJWKSURL, cfg.BetterAuthIssuer)
+	verifier, err := auth.NewJWKSVerifier(ctx, cfg.JWKSURL(), cfg.Issuer(), cfg.Audience())
 	if err != nil {
-		logger.Error("initialize Better Auth JWKS verifier", "err", err)
+		logger.Error("initialize Clerk JWKS verifier", "err", err)
 		os.Exit(1)
 	}
 	defer verifier.Close()

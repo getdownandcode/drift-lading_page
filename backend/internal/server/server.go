@@ -30,6 +30,7 @@ type Server struct {
 	config   *config.Config
 	pool     *pgxpool.Pool
 	verifier auth.TokenVerifier
+	enricher auth.ClaimsEnricher
 	releases *github.Client
 	identity *identity.Handler
 	billing  *billing.Service
@@ -41,8 +42,12 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier auth.TokenVerifier, re
 	identityHandler := identity.New(pool)
 	payments := razorpay.NewClient(cfg.RazorpayKeyID, cfg.RazorpayKeySecret)
 	ga4 := analytics.NewClient(cfg.GAMeasurementID, cfg.GA4APISecret)
+	var enricher auth.ClaimsEnricher
+	if pool != nil {
+		enricher = auth.NewClerkEnricher(pool, cfg.ClerkSecretKey)
+	}
 	return &Server{
-		config: cfg, pool: pool, verifier: verifier, releases: releases,
+		config: cfg, pool: pool, verifier: verifier, enricher: enricher, releases: releases,
 		identity: identityHandler,
 		billing:  billing.New(cfg, pool, payments, ga4),
 		admin:    admin.New(pool, releases),
@@ -64,20 +69,20 @@ func (s *Server) Handler() http.Handler {
 	r.Post("/v1/webhooks/razorpay", s.billing.Webhook)
 	r.Post("/v1/trials/register", s.identity.RegisterTrial)
 	r.Post("/v1/auth/device/exchange", s.identity.ExchangeDevice)
-	r.With(auth.RequireUser(s.verifier)).Post("/v1/auth/device/code", s.identity.CreateDeviceCode)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Post("/v1/auth/device/code", s.identity.CreateDeviceCode)
 	r.With(auth.RequireDevice(s.identity)).Post("/v1/devices/sync", s.identity.SyncDevice)
 	r.With(auth.RequireDevice(s.identity)).Post("/v1/devices/deactivate", s.identity.DeactivateDevice)
-	r.With(auth.RequireUser(s.verifier)).Get("/v1/account/summary", s.identity.AccountSummary)
-	r.With(auth.RequireUser(s.verifier)).Delete("/v1/account/devices/{deviceID}", s.identity.RevokeAccountDevice)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Get("/v1/account/summary", s.identity.AccountSummary)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Delete("/v1/account/devices/{deviceID}", s.identity.RevokeAccountDevice)
 	r.With(s.requireUserOrDevice).Post("/v1/licenses/redeem", s.identity.RedeemLicense)
-	r.With(auth.RequireUser(s.verifier)).Post("/v1/discounts/validate", s.billing.ValidateDiscount)
-	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/checkout", s.billing.Checkout)
-	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/verify", s.billing.Verify)
-	r.With(auth.RequireUser(s.verifier)).Post("/v1/billing/cancel", s.billing.Cancel)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Post("/v1/discounts/validate", s.billing.ValidateDiscount)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Post("/v1/billing/checkout", s.billing.Checkout)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Post("/v1/billing/verify", s.billing.Verify)
+	r.With(auth.RequireUserWithEnricher(s.verifier, s.enricher)).Post("/v1/billing/cancel", s.billing.Cancel)
 
 	// Admin routes are protected even while individual admin handlers are being built.
 	r.Route("/v1/admin", func(admin chi.Router) {
-		admin.Use(auth.RequireUser(s.verifier))
+		admin.Use(auth.RequireUserWithEnricher(s.verifier, s.enricher))
 		admin.Use(auth.RequireAdmin(s.config))
 		s.admin.Routes(admin)
 		admin.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -96,7 +101,7 @@ func (s *Server) requireUserOrDevice(next http.Handler) http.Handler {
 			return
 		}
 		if strings.Count(strings.TrimSpace(token), ".") == 2 {
-			auth.RequireUser(s.verifier)(next).ServeHTTP(w, r)
+			auth.RequireUserWithEnricher(s.verifier, s.enricher)(next).ServeHTTP(w, r)
 			return
 		}
 		auth.RequireDevice(s.identity)(next).ServeHTTP(w, r)
@@ -114,16 +119,48 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) latestRelease(w http.ResponseWriter, r *http.Request) {
 	if s.releases == nil {
+		if cached, ok := s.loadCachedRelease(r); ok {
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "release service unavailable"})
 		return
 	}
 	release, err := s.releases.Latest(r.Context())
 	if err != nil {
+		if cached, ok := s.loadCachedRelease(r); ok {
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
 		slog.Warn("fetch latest release", "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "latest release unavailable"})
 		return
 	}
+	if s.pool != nil {
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO github_releases_cache(id,tag_name,version,name,body,dmg_url,dmg_size_bytes,download_count,published_at,fetched_at)
+			VALUES(1,$1,$2,$3,$4,$5,$6,$7,$8,now())
+			ON CONFLICT(id) DO UPDATE SET tag_name=excluded.tag_name,version=excluded.version,name=excluded.name,
+			  body=excluded.body,dmg_url=excluded.dmg_url,dmg_size_bytes=excluded.dmg_size_bytes,
+			  download_count=excluded.download_count,published_at=excluded.published_at,fetched_at=now()
+		`, release.TagName, release.Version, release.Name, release.Body, release.DMGURL, release.DMGSizeBytes, release.DownloadCount, release.PublishedAt)
+	}
 	writeJSON(w, http.StatusOK, release)
+}
+
+func (s *Server) loadCachedRelease(r *http.Request) (*github.Release, bool) {
+	if s.pool == nil {
+		return nil, false
+	}
+	var rel github.Release
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT tag_name,version,name,body,dmg_url,dmg_size_bytes,download_count,published_at,fetched_at
+		FROM github_releases_cache WHERE id=1
+	`).Scan(&rel.TagName, &rel.Version, &rel.Name, &rel.Body, &rel.DMGURL, &rel.DMGSizeBytes, &rel.DownloadCount, &rel.PublishedAt, &rel.FetchedAt)
+	if err != nil {
+		return nil, false
+	}
+	return &rel, true
 }
 
 type trackEventRequest struct {

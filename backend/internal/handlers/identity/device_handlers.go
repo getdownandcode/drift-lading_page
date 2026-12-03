@@ -44,7 +44,7 @@ func (h *Handler) SyncDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var email string
-	_ = h.pool.QueryRow(r.Context(), `SELECT email FROM "user" WHERE id=$1`, device.UserID).Scan(&email)
+	_ = h.pool.QueryRow(r.Context(), `SELECT COALESCE(email, '') FROM "user" WHERE id=$1`, device.UserID).Scan(&email)
 	entitlement["user_email"] = email
 	entitlement["device_id"] = device.DeviceID
 	writeJSON(w, http.StatusOK, entitlement)
@@ -153,7 +153,7 @@ func readEntitlement(ctx context.Context, q interface {
 	var end *time.Time
 	err := q.QueryRow(ctx, `
 		SELECT plan_tier, status, current_period_end FROM pro_subscriptions
-		WHERE user_id=$1 AND status='active' AND (current_period_end IS NULL OR current_period_end > now())
+		WHERE user_id=$1 AND status IN ('active', 'authenticated') AND (current_period_end IS NULL OR current_period_end > now())
 		LIMIT 1
 	`, userID).Scan(&tier, &status, &end)
 	if err == nil {

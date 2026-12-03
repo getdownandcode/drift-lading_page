@@ -286,3 +286,92 @@ func TestLicenseRedemptionConvertsTrialIntoSeparateProRow(t *testing.T) {
 		t.Fatalf("expected separate converted trial and active Pro rows, got %q / %q", trialStatus, subStatus)
 	}
 }
+
+func TestRedeemLicenseViaDeviceTokenWithMachineID(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	rawToken, err := auth.GenerateSecureToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineID := fmt.Sprintf("mac-redeem-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO devices (user_id,machine_id,device_name,token_hash) VALUES ($1,$2,'My Mac',$3)`, userID, machineID, auth.HashDeviceToken(rawToken)); err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("DRIFT-DEV-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO license_keys (key_code,plan_tier) VALUES ($1,'lifetime')`, key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM license_keys WHERE key_code=$1`, key) })
+
+	handler := New(pool)
+	body := fmt.Sprintf(`{"key_code":%q,"machine_id":%q}`, key, machineID)
+	req := httptest.NewRequest(http.MethodPost, "/v1/licenses/redeem", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+rawToken)
+	rec := httptest.NewRecorder()
+	auth.RequireDevice(handler)(http.HandlerFunc(handler.RedeemLicense)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 redeeming license via device_token + machine_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRegisterTrialMarksExpiredRow(t *testing.T) {
+	pool := testPool(t)
+	fp := fmt.Sprintf("fp-expired-test-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO trial_users(device_fingerprint,source,status,trial_started_at,trial_ends_at)
+		VALUES($1,'mac_app','active',now()-interval '20 days',now()-interval '6 days')
+	`, fp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM trial_users WHERE device_fingerprint=$1`, fp) })
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/trials/register", strings.NewReader(fmt.Sprintf(`{"device_fingerprint":%q,"app_version":"1.0.0"}`, fp)))
+	rec := httptest.NewRecorder()
+	New(pool).RegisterTrial(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"expired"`) {
+		t.Fatalf("expected expired status for past-due trial, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPhoneOnlyUserDeviceExchangeAndSyncWithoutEmail(t *testing.T) {
+	pool := testPool(t)
+	userID := fmt.Sprintf("phone-user-%d", time.Now().UnixNano())
+	machine := fmt.Sprintf("mac-phone-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "user" (id,name,email,phone) VALUES ($1,'SMS User',NULL,'+919876543210')`, userID); err != nil {
+		t.Fatalf("insert phone-only user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM trial_users WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID)
+	})
+	if _, err := pool.Exec(context.Background(), `INSERT INTO trial_users(device_fingerprint,source,status,trial_ends_at) VALUES($1,'mac_app','active',now()+interval '14 days')`, machine); err != nil {
+		t.Fatalf("insert anonymous trial: %v", err)
+	}
+	code := fmt.Sprintf("phone-code-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(context.Background(), `INSERT INTO mac_auth_codes(user_id,code_hash,machine_id,device_name,expires_at) VALUES($1,$2,$3,'SMS Mac',now()+interval '5 minutes')`, userID, hashSecret(code), machine); err != nil {
+		t.Fatalf("insert mac auth code: %v", err)
+	}
+
+	handler := New(pool)
+	exRec := httptest.NewRecorder()
+	handler.ExchangeDevice(exRec, httptest.NewRequest(http.MethodPost, "/v1/auth/device/exchange", strings.NewReader(fmt.Sprintf(`{"code":%q,"machine_id":%q}`, code, machine))))
+	if exRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on device exchange for phone-only user, got %d: %s", exRec.Code, exRec.Body.String())
+	}
+	var exPayload struct {
+		DeviceToken string `json:"device_token"`
+	}
+	_ = json.Unmarshal(exRec.Body.Bytes(), &exPayload)
+
+	syncReq := httptest.NewRequest(http.MethodPost, "/v1/devices/sync", nil)
+	syncReq.Header.Set("Authorization", "Bearer "+exPayload.DeviceToken)
+	syncRec := httptest.NewRecorder()
+	auth.RequireDevice(handler)(http.HandlerFunc(handler.SyncDevice)).ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusOK || !strings.Contains(syncRec.Body.String(), `"status":"trial"`) {
+		t.Fatalf("expected 200 trial sync for phone-only user, got %d: %s", syncRec.Code, syncRec.Body.String())
+	}
+}

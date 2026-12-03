@@ -64,3 +64,42 @@ func TestLoadGracefullyHandlesMissingEnvFile(t *testing.T) {
 		t.Fatalf("expected RazorpayConfigured() to be false when keys are empty")
 	}
 }
+
+func TestDerivesClerkJWKSAndIssuerFromPublishableKey(t *testing.T) {
+	// Base64("example.clerk.accounts.dev$") == "ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk"
+	t.Setenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk")
+	t.Setenv("CLERK_JWKS_URL", "")
+	t.Setenv("CLERK_ISSUER", "")
+	t.Setenv("CLERK_AUDIENCE", "drift-api")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.env"))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.Issuer() != "https://example.clerk.accounts.dev" {
+		t.Fatalf("expected derived Clerk issuer, got %q", cfg.Issuer())
+	}
+	if cfg.JWKSURL() != "https://example.clerk.accounts.dev/.well-known/jwks.json" {
+		t.Fatalf("expected derived Clerk JWKS URL, got %q", cfg.JWKSURL())
+	}
+	if cfg.Audience() != "drift-api" {
+		t.Fatalf("expected CLERK_AUDIENCE drift-api, got %q", cfg.Audience())
+	}
+}
+
+func TestExplicitClerkJWKSAndIssuerOverrideDerivedValues(t *testing.T) {
+	t.Setenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_live_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk")
+	t.Setenv("CLERK_JWKS_URL", "https://custom.example/.well-known/jwks.json")
+	t.Setenv("CLERK_ISSUER", "https://custom.example")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.env"))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.JWKSURL() != "https://custom.example/.well-known/jwks.json" {
+		t.Fatalf("expected explicit CLERK_JWKS_URL to win, got %q", cfg.JWKSURL())
+	}
+	if cfg.Issuer() != "https://custom.example" {
+		t.Fatalf("expected explicit CLERK_ISSUER to win, got %q", cfg.Issuer())
+	}
+}

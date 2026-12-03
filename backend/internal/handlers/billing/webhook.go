@@ -38,6 +38,17 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !paidEvent(event.Event) {
+		if lifecycleEvent(event.Event) {
+			if s.pool == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "billing database unavailable"})
+				return
+			}
+			if err := s.applyLifecycleEvent(r, event.Event, webhookInfo(event)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				slog.Error("apply Razorpay lifecycle event", "event", event.Event, "err", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not process lifecycle event"})
+				return
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -70,6 +81,8 @@ type webhookPayment struct {
 	subscriptionID string
 	orderID        string
 	paymentID      string
+	amountMinor    int
+	currency       string
 	currentStart   *time.Time
 	currentEnd     *time.Time
 }
@@ -93,6 +106,15 @@ func paidEvent(name string) bool {
 	}
 }
 
+func lifecycleEvent(name string) bool {
+	switch name {
+	case "subscription.authenticated", "subscription.cancelled", "subscription.halted":
+		return true
+	default:
+		return false
+	}
+}
+
 func webhookInfo(event razorpay.WebhookEvent) webhookPayment {
 	info := webhookPayment{}
 	if p := event.Payload.Subscription; p != nil {
@@ -102,11 +124,23 @@ func webhookInfo(event razorpay.WebhookEvent) webhookPayment {
 	}
 	if p := event.Payload.Order; p != nil {
 		info.orderID = p.Entity.ID
+		if p.Entity.Amount > 0 {
+			info.amountMinor = p.Entity.Amount
+		}
+		if p.Entity.Currency != "" {
+			info.currency = strings.ToUpper(p.Entity.Currency)
+		}
 	}
 	if p := event.Payload.Payment; p != nil {
 		info.paymentID = p.Entity.ID
 		if info.orderID == "" {
 			info.orderID = p.Entity.OrderID
+		}
+		if p.Entity.Amount > 0 {
+			info.amountMinor = p.Entity.Amount
+		}
+		if p.Entity.Currency != "" {
+			info.currency = strings.ToUpper(p.Entity.Currency)
 		}
 	}
 	return info
@@ -132,19 +166,21 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 	var trialID *string
 	var discountID *string
 	var currentStatus string
+	var previousRzpSubID string
 	err = tx.QueryRow(r.Context(), `
 		SELECT id::text, user_id, plan_tier, currency, amount_minor, converted_from_trial_id::text,
-		       discount_code_id::text, status, COALESCE(razorpay_payment_id, '')
+		       discount_code_id::text, status, COALESCE(razorpay_payment_id, ''), COALESCE(razorpay_subscription_id, '')
 		FROM pro_subscriptions
 		WHERE ($1 <> '' AND razorpay_subscription_id = $1)
 		   OR ($2 <> '' AND razorpay_order_id = $2)
 		FOR UPDATE
 	`, info.subscriptionID, info.orderID).Scan(&subscriptionRowID, &current.userID, &current.planTier, &current.currency,
-		&current.amountMinor, &trialID, &discountID, &currentStatus, &current.paymentID)
+		&current.amountMinor, &trialID, &discountID, &currentStatus, &current.paymentID, &previousRzpSubID)
 	if err != nil {
 		return nil, err
 	}
-	if currentStatus == "active" && info.paymentID != "" && current.paymentID == info.paymentID {
+	isUpgrade := info.orderID != "" && (current.planTier == razorpay.TierMonthly || current.planTier == razorpay.TierYearly)
+	if !isUpgrade && currentStatus == "active" && info.paymentID != "" && current.paymentID == info.paymentID {
 		// Razorpay retries webhook deliveries. The payment ID is the stable event
 		// identity; avoid emitting another GA4 purchase for an already-applied payment.
 		return nil, nil
@@ -156,15 +192,43 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 		current.subscriptionID = info.subscriptionID
 	}
 
-	if _, err := tx.Exec(r.Context(), `
-		UPDATE pro_subscriptions SET status = 'active', razorpay_payment_id = COALESCE(NULLIF($2, ''), razorpay_payment_id),
-		  current_period_start = COALESCE($3, current_period_start), current_period_end = COALESCE($4, current_period_end),
-		  updated_at = now()
-		WHERE id = $1::uuid
-	`, subscriptionRowID, current.paymentID, info.currentStart, info.currentEnd); err != nil {
-		return nil, err
+	if isUpgrade {
+		previousPlan := current.planTier
+		current.planTier = razorpay.TierLifetime
+		if info.amountMinor > 0 {
+			current.amountMinor = info.amountMinor
+		} else if base, baseErr := razorpay.BaseAmountMinor(razorpay.TierLifetime, current.currency); baseErr == nil {
+			current.amountMinor = base
+		}
+		if info.currency != "" {
+			current.currency = info.currency
+		}
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE pro_subscriptions
+			SET plan_tier = 'lifetime', currency = $2, amount_minor = $3, status = 'active',
+			    razorpay_payment_id = COALESCE(NULLIF($4, ''), razorpay_payment_id),
+			    razorpay_subscription_id = NULL, current_period_end = NULL, updated_at = now()
+			WHERE id = $1::uuid
+		`, subscriptionRowID, current.currency, current.amountMinor, current.paymentID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO subscription_transitions (user_id, trial_user_id, pro_subscription_id, from_state, to_state, trigger_source, metadata)
+			VALUES ($1, NULLIF($2, '')::uuid, $3::uuid, $4, 'lifetime', 'razorpay_upgrade', $5::jsonb)
+		`, current.userID, stringOrEmpty(trialID), subscriptionRowID, previousPlan, `{"event":"lifetime_upgrade"}`); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE pro_subscriptions SET status = 'active', razorpay_payment_id = COALESCE(NULLIF($2, ''), razorpay_payment_id),
+			  current_period_start = COALESCE($3, current_period_start), current_period_end = COALESCE($4, current_period_end),
+			  updated_at = now()
+			WHERE id = $1::uuid
+		`, subscriptionRowID, current.paymentID, info.currentStart, info.currentEnd); err != nil {
+			return nil, err
+		}
 	}
-	if currentStatus != "active" {
+	if currentStatus != "active" && !isUpgrade {
 		if trialID == nil {
 			var found string
 			trialErr := tx.QueryRow(r.Context(), `
@@ -218,6 +282,11 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 	if err := tx.Commit(r.Context()); err != nil {
 		return nil, err
 	}
+	if isUpgrade && previousRzpSubID != "" && s.payments != nil && s.payments.IsConfigured() {
+		if _, cancelErr := s.payments.CancelSubscription(r.Context(), previousRzpSubID, false); cancelErr != nil {
+			slog.Warn("cancel previous recurring subscription after lifetime upgrade", "subscription_id", previousRzpSubID, "err", cancelErr)
+		}
+	}
 	if current.paymentID == "" {
 		current.paymentID = info.orderID
 	}
@@ -225,6 +294,55 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 		UserID: current.userID, TransactionID: current.paymentID, PlanTier: current.planTier,
 		Currency: current.currency, ValueMajor: razorpay.MinorToMajor(current.amountMinor), Coupon: current.coupon,
 	}, nil
+}
+
+func (s *Service) applyLifecycleEvent(r *http.Request, eventName string, info webhookPayment) error {
+	if info.subscriptionID == "" {
+		return nil
+	}
+	var targetStatus string
+	switch eventName {
+	case "subscription.authenticated":
+		targetStatus = "authenticated"
+	case "subscription.cancelled":
+		targetStatus = "cancelled"
+	case "subscription.halted":
+		targetStatus = "past_due"
+	default:
+		return nil
+	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(r.Context())
+
+	var id, userID, fromStatus string
+	err = tx.QueryRow(r.Context(), `
+		SELECT id::text, user_id, status FROM pro_subscriptions
+		WHERE razorpay_subscription_id = $1 FOR UPDATE
+	`, info.subscriptionID).Scan(&id, &userID, &fromStatus)
+	if err != nil {
+		return err
+	}
+	if eventName == "subscription.authenticated" && fromStatus != "created" {
+		return nil
+	}
+	if fromStatus == targetStatus {
+		return nil
+	}
+	if _, err := tx.Exec(r.Context(), `
+		UPDATE pro_subscriptions SET status = $2, updated_at = now() WHERE id = $1::uuid
+	`, id, targetStatus); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(r.Context(), `
+		INSERT INTO subscription_transitions (user_id, pro_subscription_id, from_state, to_state, trigger_source, metadata)
+		VALUES ($1, $2::uuid, $3, $4, 'razorpay_webhook', jsonb_build_object('event', $5::text))
+	`, userID, id, fromStatus, targetStatus, eventName); err != nil {
+		return err
+	}
+	return tx.Commit(r.Context())
 }
 
 func stringOrEmpty(value *string) string {

@@ -19,7 +19,7 @@ const (
 	contextKeyRole   contextKey = "role"
 )
 
-// Claims represents extracted JWT claims from Better Auth tokens.
+// Claims represents extracted JWT claims from Clerk or Better Auth tokens.
 type Claims struct {
 	UserID string
 	Email  string
@@ -29,6 +29,12 @@ type Claims struct {
 // TokenVerifier is an interface that allows injecting mock verifiers in unit tests.
 type TokenVerifier interface {
 	Verify(ctx context.Context, tokenStr string) (*Claims, error)
+}
+
+// ClaimsEnricher populates missing Email/Role claims from Postgres or Clerk when
+// session JWTs only include `sub` and `iss`.
+type ClaimsEnricher interface {
+	Enrich(ctx context.Context, claims *Claims) (*Claims, error)
 }
 
 // contextClaims returns Claims from request context (set by RequireUser middleware).
@@ -71,8 +77,14 @@ func extractBearerToken(r *http.Request) (string, error) {
 	return token, nil
 }
 
-// RequireUser middleware verifies a Better Auth JWT and injects Claims into the request context.
+// RequireUser middleware verifies a JWT and injects Claims into the request context.
 func RequireUser(verifier TokenVerifier) func(http.Handler) http.Handler {
+	return RequireUserWithEnricher(verifier, nil)
+}
+
+// RequireUserWithEnricher verifies a JWT, optionally enriches Email/Role from Postgres/Clerk,
+// and injects Claims into the request context.
+func RequireUserWithEnricher(verifier TokenVerifier, enricher ClaimsEnricher) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token, err := extractBearerToken(r)
@@ -85,14 +97,19 @@ func RequireUser(verifier TokenVerifier) func(http.Handler) http.Handler {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
+			if enricher != nil {
+				enriched, enrichErr := enricher.Enrich(r.Context(), claims)
+				if enrichErr == nil && enriched != nil {
+					claims = enriched
+				}
+			}
 			r = r.WithContext(contextWithClaims(r.Context(), claims))
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-// RequireAdmin middleware requires RequireUser to run first, then enforces role == "admin"
-// AND the email must be in the ADMIN_EMAILS allowlist.
+// AdminEmailChecker checks whether an email is allowlisted for admin access.
 type AdminEmailChecker interface {
 	IsAdminEmail(email string) bool
 }
@@ -119,26 +136,38 @@ func RequireAdmin(checker AdminEmailChecker) func(http.Handler) http.Handler {
 	}
 }
 
-// ParseClaims extracts Drift-specific claims from raw parsed JWT token.
+// ParseClaims extracts Drift-specific claims from a parsed Clerk or Better Auth JWT token.
 func ParseClaims(token *jwt.Token) (*Claims, error) {
 	mapClaims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
 		return nil, fmt.Errorf("unexpected claims type")
 	}
 	sub, _ := mapClaims["sub"].(string)
+	sub = strings.TrimSpace(sub)
 	if sub == "" {
 		return nil, fmt.Errorf("missing sub claim")
 	}
 
 	email, _ := mapClaims["email"].(string)
-	role, _ := mapClaims["role"].(string)
-	if role == "" {
-		role = "user"
-	}
+	role := extractRoleClaim(mapClaims)
 
 	return &Claims{
-		UserID: strings.TrimSpace(sub),
+		UserID: sub,
 		Email:  strings.TrimSpace(email),
-		Role:   strings.TrimSpace(role),
+		Role:   role,
 	}, nil
+}
+
+func extractRoleClaim(claims jwt.MapClaims) string {
+	if r, _ := claims["role"].(string); strings.TrimSpace(r) != "" {
+		return strings.TrimSpace(r)
+	}
+	for _, key := range []string{"public_metadata", "metadata"} {
+		if meta, ok := claims[key].(map[string]any); ok {
+			if r, _ := meta["role"].(string); strings.TrimSpace(r) != "" {
+				return strings.TrimSpace(r)
+			}
+		}
+	}
+	return "user"
 }

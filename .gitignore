@@ -2,6 +2,9 @@
 .env
 .env.local
 .env.*.local
+backend/.env
+backend/.env.local
+backend/.env.*.local
 web/.env
 web/.env.local
 web/.env.*.local
@@ -24,3 +27,5 @@ backend/server
 *.log
 npm-debug.log*
 .DS_Store
+.clerk/
+web/.clerk/

@@ -13,26 +13,27 @@ import (
 
 // JWKSVerifier implements TokenVerifier using a cached remote JWKS endpoint.
 type JWKSVerifier struct {
-	jwks    keyfunc.Keyfunc
-	issuer  string
-	cancel  context.CancelFunc
+	jwks     keyfunc.Keyfunc
+	issuer   string
+	audience string
+	cancel   context.CancelFunc
 }
 
 // NewJWKSVerifier constructs a TokenVerifier backed by a remote JWKS URL with
 // automatic 5-minute background key refresh. Call Close() when done.
-func NewJWKSVerifier(ctx context.Context, jwksURL, issuer string) (*JWKSVerifier, error) {
+func NewJWKSVerifier(ctx context.Context, jwksURL, issuer, audience string) (*JWKSVerifier, error) {
 	jwksURL = strings.TrimSpace(jwksURL)
 	if jwksURL == "" {
-		return nil, fmt.Errorf("BETTER_AUTH_JWKS_URL is required")
+		return nil, fmt.Errorf("CLERK_JWKS_URL is required")
 	}
 
 	refreshCtx, cancel := context.WithCancel(ctx)
 
 	noErrFirst := true
 	kf, err := keyfunc.NewDefaultOverrideCtx(refreshCtx, []string{jwksURL}, keyfunc.Override{
-		RefreshInterval:        5 * time.Minute,
+		RefreshInterval:           5 * time.Minute,
 		NoErrorReturnFirstHTTPReq: &noErrFirst,
-		ValidationSkipAll:      false,
+		ValidationSkipAll:         false,
 		RefreshErrorHandlerFunc: func(url string) func(ctx context.Context, err error) {
 			return func(ctx context.Context, err error) {
 				slog.Error("JWKS refresh error", "url", url, "err", err)
@@ -44,7 +45,12 @@ func NewJWKSVerifier(ctx context.Context, jwksURL, issuer string) (*JWKSVerifier
 		return nil, fmt.Errorf("create keyfunc: %w", err)
 	}
 
-	return &JWKSVerifier{jwks: kf, issuer: strings.TrimSpace(issuer), cancel: cancel}, nil
+	return &JWKSVerifier{
+		jwks:     kf,
+		issuer:   strings.TrimSpace(issuer),
+		audience: strings.TrimSpace(audience),
+		cancel:   cancel,
+	}, nil
 }
 
 // Close stops the background JWKS refresh goroutine.
@@ -59,9 +65,13 @@ func (v *JWKSVerifier) Verify(_ context.Context, tokenStr string) (*Claims, erro
 	parseOpts := []jwt.ParserOption{
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
+		jwt.WithLeeway(30 * time.Second),
 	}
 	if v.issuer != "" {
 		parseOpts = append(parseOpts, jwt.WithIssuer(v.issuer))
+	}
+	if v.audience != "" {
+		parseOpts = append(parseOpts, jwt.WithAudience(v.audience))
 	}
 
 	token, err := jwt.Parse(tokenStr, v.jwks.Keyfunc, parseOpts...)
