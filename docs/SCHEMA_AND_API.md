@@ -4,12 +4,8 @@
 
 > **Core Invariant:** Normal trial users (`trial_users`) and paid/granted Pro subscribers (`pro_subscriptions`) live in **separate tables**. All state moves are recorded in `subscription_transitions`.
 
-### Better Auth Core Tables (managed/compatible with Better Auth + `admin` + `jwt` plugins)
-- `user` (`id TEXT PK`, `name`, `email UNIQUE`, `email_verified`, `image`, `role TEXT DEFAULT 'user'`, `banned BOOLEAN`, `ban_reason`, `ban_expires`, `created_at`, `updated_at`)
-- `session` (`id`, `expires_at`, `token UNIQUE`, `ip_address`, `user_agent`, `user_id FK -> user`, `impersonated_by`, `created_at`, `updated_at`)
-- `account` (`id`, `account_id`, `provider_id`, `user_id FK -> user`, `access_token`, `refresh_token`, `id_token`, `password`, `created_at`, `updated_at`)
-- `verification` (`id`, `identifier`, `value`, `expires_at`, `created_at`, `updated_at`)
-- `jwks` (`id`, `public_key`, `private_key`, `created_at`)
+### Synced Identity Tables (`db/migrations/001_init.sql` + `002_clerk_identity.sql`)
+- `user` (`id TEXT PK` matching Clerk `user_...`, `name`, `email UNIQUE` nullable, `email_verified`, `image`, `role TEXT DEFAULT 'user'`, `username`, `phone`, `banned`, `ban_reason`, `ban_expires`, `created_at`, `updated_at`)
 
 ### Application Tables (owned by Go backend + read/audited by Admin)
 
@@ -169,9 +165,9 @@ CREATE TABLE github_releases_cache (
 - `POST /v1/auth/device/exchange` → `{ code, machine_id, device_name, app_version }` → Validates 5-minute single-use `mac_auth_codes` row, enforces `max_devices`, creates/updates `devices` with SHA-256 hashed `device_token`, merges/links trial if needed, returns `{ device_token, entitlement }`
 - `POST /v1/devices/sync` (`Authorization: Bearer <device_token>`) → Validates active device token (not revoked), updates `last_seen_at`, returns `{ status: "trial"|"licensed"|"expired", plan_tier, trial_ends_at, current_period_end, user_email, device_id }`
 - `POST /v1/devices/deactivate` (`Authorization: Bearer <device_token>`) → Sets `revoked_at = now()` on the calling Mac
-- `POST /v1/licenses/redeem` (requires Better Auth JWT OR `device_token` + `machine_id`) → `{ key_code }` → Atomically redeems `license_keys` row, upgrades/creates `pro_subscriptions` (`converted_from_trial_id` linked), logs `subscription_transitions`
+- `POST /v1/licenses/redeem` (requires Clerk JWT OR `device_token` + `machine_id`) → `{ key_code }` → Atomically redeems `license_keys` row, upgrades/creates `pro_subscriptions` (`converted_from_trial_id` linked), logs `subscription_transitions`
 
-### Authenticated Web User Endpoints (`Authorization: Bearer <BetterAuth JWT>`)
+### Authenticated Web User Endpoints (`Authorization: Bearer <Clerk JWT>`)
 - `GET /v1/account/summary` → Returns user's separated `trial` row (if any), `subscription` row (if any), active `devices` (up to 3), and recent `subscription_transitions`
 - `POST /v1/auth/device/code` → `{ machine_id, device_name }` → Mints 5-minute single-use code for `drift://auth/callback?code=...`
 - `DELETE /v1/account/devices/{deviceID}` → Remotely revokes a Mac (`revoked_at = now()`)
@@ -183,7 +179,7 @@ CREATE TABLE github_releases_cache (
 ### Razorpay Webhook Endpoint
 - `POST /v1/webhooks/razorpay` → Verifies raw request body HMAC-SHA256 against `X-Razorpay-Signature` (`RAZORPAY_WEBHOOK_SECRET`), updates `pro_subscriptions`, converts `trial_users -> 'converted'`, inserts `subscription_transitions`, records `discount_redemptions`, and fires GA4 Measurement Protocol `purchase`.
 
-### Admin-Only Endpoints (`Authorization: Bearer <BetterAuth JWT>`, `role == "admin"` AND `ADMIN_EMAILS`)
+### Admin-Only Endpoints (`Authorization: Bearer <Clerk JWT>`, `role == "admin"` AND `ADMIN_EMAILS`)
 - `GET /v1/admin/overview` → KPIs (visitors/downloads, total trials, active trials, conversion rate, active Pro subscribers, MRR/ARR in INR & USD, recent transitions, daily trend series)
 - `GET /v1/admin/trials` & `POST /v1/admin/trials/{id}/convert` & `POST /v1/admin/trials/{id}/extend`
 - `GET /v1/admin/subscriptions` & `POST /v1/admin/subscriptions/grant` & `POST /v1/admin/subscriptions/{id}/revoke`

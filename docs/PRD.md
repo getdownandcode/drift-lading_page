@@ -20,7 +20,7 @@ A production-grade product website, authentication/subscription platform, Go API
 ## 2. Keyless Subscription UX & Trial-to-Pro Lifecycle
 - **Frictionless Trial:** Users can download the DMG from GitHub Releases directly and start a 14-day trial immediately. On first launch, the Mac app registers an anonymous `device_fingerprint` trial in Postgres `trial_users` (zero PII). Web sign-ups also create a `trial_users` row linked to `user_id`.
 - **Keyless Pro Activation:** Instead of copying/pasting license keys:
-  1. User signs in with **Better Auth** on the website (`/login`, Email + Password enabled immediately; Google/GitHub OAuth ready via env vars).
+  1. User signs in with **Clerk** on the website (`/login`, `/sign-up`, supporting Google, Slack, Notion, email/password, username, and phone/SMS).
   2. User subscribes via **Razorpay** (or redeems an admin-issued promo/gift key).
   3. Razorpay webhook atomically transitions `trial_users` (`status = 'converted'`) -> `pro_subscriptions` (`status = 'active'`) and logs the event in `subscription_transitions`.
   4. User clicks **"Sign in with Drift"** inside the Mac app (`drift://auth/callback`) -> Mac exchanges a 1-time code for a revocable `device_token` (max 3 active Macs). Pro unlocks automatically across launches and refreshes with 14-day offline grace.
@@ -37,7 +37,7 @@ A production-grade product website, authentication/subscription platform, Go API
 ---
 
 ## 4. Isolated Admin Portal (`/admin`)
-- **Strict Separation:** No links on public pages or `/account`. Non-admins receive `404` in middleware/SSR and `403` from Go APIs. Enforces Better Auth `role === "admin"` AND `ADMIN_EMAILS` allowlist.
+- **Strict Separation:** No links on public pages or `/account`. Non-admins receive `404` in middleware/SSR and `403` from Go APIs. Enforces DB/Clerk `role === "admin"` AND `ADMIN_EMAILS` allowlist.
 - **Admin Modules:**
   1. **Overview & Analytics (`/admin`):** Total visitors (GA4 integration), DMG downloads, sign-ups, active trials, conversion rate (`trial -> pro`), MRR/ARR (`INR` & `USD`), and transition funnel chart.
   2. **Trial Users (`/admin/trials`):** Dedicated view over `trial_users` (`active`, `expiring_soon`, `expired`, `converted`), search, extend trial, or one-click convert/grant Pro.

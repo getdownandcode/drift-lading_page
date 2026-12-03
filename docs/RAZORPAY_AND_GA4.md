@@ -1,4 +1,4 @@
-# Razorpay, Google Analytics (GA4), Better Auth & GitHub Releases Setup Guide
+# Razorpay, Google Analytics (GA4), Clerk Auth & GitHub Releases Setup Guide
 
 Use this checklist when configuring production accounts after the platform is built.
 
@@ -12,18 +12,16 @@ Never commit `.env`. Copy `.env.example` and fill these values:
 # PostgreSQL (Docker local or Neon/Supabase production)
 DATABASE_URL=postgresql://drift:drift@localhost:5432/drift
 
-# Better Auth
-BETTER_AUTH_SECRET=<random-32+-char-secret>
-BETTER_AUTH_URL=http://localhost:3000
-NEXT_PUBLIC_BETTER_AUTH_URL=http://localhost:3000
-BETTER_AUTH_JWKS_URL=http://127.0.0.1:3000/api/auth/jwks
-
-# Optional OAuth Providers (leave blank to use Email + Password)
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=false
-GITHUB_CLIENT_ID=
-GITHUB_CLIENT_SECRET=
+# Clerk Authentication
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+CLERK_JWKS_URL=
+CLERK_ISSUER=
+CLERK_AUDIENCE=
+NEXT_PUBLIC_CLERK_SIGN_IN_URL=/login
+NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
+NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/account
+NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/account
 
 # Admin Access Control (Strict Isolation)
 ADMIN_EMAILS=you@yourdomain.com
@@ -55,7 +53,7 @@ GITHUB_REPO=getdownandcode/Nodo
 GITHUB_TOKEN=
 ```
 
-To enable Google on the login page, add a Google OAuth web client, set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then set `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`. Use the deployed site URL as an authorized origin and add `<BETTER_AUTH_URL>/api/auth/callback/google` as the redirect URI. Keep the client secret server-only.
+Social OAuth providers (Google, Notion, Slack), Phone/SMS OTP, Username, and Email + Password sign-in options are configured directly in **Clerk Dashboard → User & Authentication** for the linked Clerk application.
 
 ---
 
@@ -110,9 +108,9 @@ Pushing a tag (`git tag v0.2.0 && git push origin v0.2.0`) triggers `.github/wor
 
 ## 5. Bootstrapping Your First Admin Account
 
-1. Sign up normally at `/login` using an email listed in `ADMIN_EMAILS`.
-2. Promote that user to `admin` via Postgres / Better Auth CLI:
+1. Sign up at `/sign-up` (or `/login`) using an email listed in `ADMIN_EMAILS`, then visit `/account` once so the user syncs to Postgres.
+2. Promote that user to `admin` via Postgres (or set `publicMetadata: { "role": "admin" }` in Clerk Dashboard):
    ```sql
    UPDATE "user" SET role = 'admin' WHERE email = 'you@yourdomain.com';
    ```
-3. Log in at `/admin/login` (or `https://admin.yourdomain.com/login`). Only accounts with both `role = 'admin'` and an email in `ADMIN_EMAILS` can access `/admin`.
+3. Visit `/admin`. Only accounts with both `role = 'admin'` and an email in `ADMIN_EMAILS` can access `/admin`.
