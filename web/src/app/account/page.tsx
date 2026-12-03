@@ -1,98 +1,597 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Show, UserButton, useAuth, useClerk } from "@clerk/nextjs";
+import { ArrowUpRight, LoaderCircle } from "lucide-react";
+import { trackEvent } from "@/lib/analytics";
 
-type Device = { id: string; device_name: string; app_version?: string; last_seen_at?: string; created_at?: string };
+type Currency = "INR" | "USD";
+type Device = { id: string; machine_id?: string; device_name: string; app_version?: string; last_seen_at?: string; created_at?: string };
+type Transition = { id?: string; from_state: string; to_state: string; trigger_source: string; created_at: string };
 type Summary = {
-  trial?: { status: string; trial_ends_at: string } | null;
-  subscription?: { status: string; plan_tier: string; currency: string; current_period_end?: string | null; razorpay_subscription_id?: string | null } | null;
+  trial?: { status: string; trial_started_at?: string; trial_ends_at: string } | null;
+  subscription?: {
+    status: string;
+    plan_tier: string;
+    currency: Currency;
+    amount_minor?: number;
+    current_period_end?: string | null;
+    razorpay_subscription_id?: string | null;
+  } | null;
   devices?: Device[];
-  transitions?: { from_state: string; to_state: string; trigger_source: string; created_at: string }[];
+  transitions?: Transition[];
 };
 
-function date(value?: string | null) {
+type CheckoutPayload = {
+  configured?: boolean;
+  key_id?: string;
+  subscription_id?: string;
+  order_id?: string;
+  amount?: number;
+  currency?: Currency;
+  error?: string;
+};
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => { open: () => void };
+  }
+}
+
+function formatDate(value?: string | null) {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)) : "—";
 }
 
-export default function AccountPage() {
+function formatPlanLabel(tier?: string) {
+  if (!tier) return "Pro";
+  if (tier === "admin_grant") return "Admin Grant";
+  return tier.charAt(0).toUpperCase() + tier.slice(1);
+}
+
+function formatMoney(minor: number, currency: Currency) {
+  return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: minor % 100 === 0 ? 0 : 2,
+  }).format(minor / 100);
+}
+
+async function loadRazorpay() {
+  if (window.Razorpay) return true;
+  await new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("Could not load payment checkout."));
+    document.body.appendChild(script);
+  });
+  return Boolean(window.Razorpay);
+}
+
+function AccountContent() {
   const router = useRouter();
+  const { isLoaded, isSignedIn } = useAuth();
+  const { signOut } = useClerk();
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [message, setMessage] = useState("Loading your Drift account…");
+  const [trialDaysLeft, setTrialDaysLeft] = useState(0);
+  const [notice, setNotice] = useState("Loading your Drift account…");
+  const [error, setError] = useState("");
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [upgradeCurrency, setUpgradeCurrency] = useState<Currency>("INR");
+  const [upgradePromo, setUpgradePromo] = useState("");
+  const [upgradePromoNote, setUpgradePromoNote] = useState("");
+  const [validatedCode, setValidatedCode] = useState("");
+  const [upgradeFinalMinor, setUpgradeFinalMinor] = useState<number | null>(null);
+
+  const applySummary = useCallback((payload: Summary) => {
+    setSummary(payload);
+    if (payload.subscription?.currency === "USD" || payload.subscription?.currency === "INR") {
+      setUpgradeCurrency(payload.subscription.currency);
+    }
+    const trialEndsMs = payload.trial?.trial_ends_at ? new Date(payload.trial.trial_ends_at).getTime() : 0;
+    setTrialDaysLeft(trialEndsMs > 0 ? Math.max(0, Math.ceil((trialEndsMs - Date.now()) / (1000 * 60 * 60 * 24))) : 0);
+
+    const startedAt = payload.trial?.trial_started_at ? new Date(payload.trial.trial_started_at).getTime() : 0;
+    const isFreshSignup = startedAt > 0 && Date.now() - startedAt < 5 * 60 * 1000;
+    if (isFreshSignup && typeof window !== "undefined") {
+      const trackedKey = `drift_signup_tracked_${startedAt}`;
+      if (!window.sessionStorage.getItem(trackedKey)) {
+        window.sessionStorage.setItem(trackedKey, "1");
+        trackEvent("sign_up", { method: "clerk" });
+      }
+    }
+
+    const checkoutParam = new URLSearchParams(window.location.search).get("checkout");
+    setNotice(checkoutParam === "success" ? "Payment verified — your Drift Pro access is updated." : "");
+  }, []);
 
   const load = useCallback(async () => {
     const response = await fetch("/api/v1/account/summary", { cache: "no-store" });
-    if (response.status === 401) { router.push("/login"); return; }
-    const payload = await response.json();
+    if (response.status === 401) {
+      router.push("/login?redirect_url=%2Faccount");
+      return;
+    }
+    const payload = (await response.json()) as Summary & { error?: string };
     if (!response.ok) throw new Error(payload.error || "Could not load your account.");
-    setSummary(payload);
-    setMessage("");
-  }, [router]);
+    applySummary(payload);
+  }, [applySummary, router]);
 
   useEffect(() => {
-    void fetch("/api/v1/account/summary", { cache: "no-store" }).then(async (response) => {
-      if (response.status === 401) { router.push("/login"); return null; }
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Could not load your account.");
-      return payload as Summary;
-    }).then((payload) => { if (payload) { setSummary(payload); setMessage(""); } }).catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load your account."));
-  }, [router]);
+    if (!isLoaded) return;
+    if (!isSignedIn) {
+      router.push("/login?redirect_url=%2Faccount");
+      return;
+    }
+    let cancelled = false;
+    void fetch("/api/v1/account/summary", { cache: "no-store" })
+      .then(async (response) => {
+        if (response.status === 401) {
+          router.push("/login?redirect_url=%2Faccount");
+          return null;
+        }
+        const payload = (await response.json()) as Summary & { error?: string };
+        if (!response.ok) throw new Error(payload.error || "Could not load your account.");
+        return payload;
+      })
+      .then((payload) => {
+        if (!cancelled && payload) applySummary(payload);
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) {
+          setNotice("");
+          setError(cause instanceof Error ? cause.message : "Could not load your account.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applySummary, isLoaded, isSignedIn, router]);
 
   async function deactivate(deviceID: string) {
     setBusy(deviceID);
+    setError("");
     try {
       const response = await fetch(`/api/v1/account/devices/${encodeURIComponent(deviceID)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error("Could not deactivate this Mac.");
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error || "Could not deactivate this Mac.");
+      }
+      setNotice("Mac disconnected. It can be re-linked any time.");
       await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not deactivate this Mac."); }
-    finally { setBusy(""); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not deactivate this Mac.");
+    } finally {
+      setBusy("");
+    }
   }
 
   async function redeem(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy("redeem"); setMessage("");
+    event.preventDefault();
+    setBusy("redeem");
+    setError("");
+    setNotice("");
     try {
-      const response = await fetch("/api/v1/licenses/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key_code: key.trim() }) });
-      const payload = await response.json();
+      const response = await fetch("/api/v1/licenses/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key_code: key.trim() }),
+      });
+      const payload = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(payload.error || "That key could not be redeemed.");
-      setKey(""); setMessage("Key redeemed. Your Drift access is updated."); await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not redeem that key."); }
-    finally { setBusy(""); }
+      setKey("");
+      await load();
+      setNotice("Key redeemed. Your Drift Pro access is active.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not redeem that key.");
+    } finally {
+      setBusy("");
+    }
   }
 
   async function cancelPlan() {
-    setBusy("cancel"); setMessage("");
+    const subID = summary?.subscription?.razorpay_subscription_id;
+    if (!subID) return;
+    setBusy("cancel");
+    setError("");
+    setNotice("");
     try {
-      const response = await fetch("/api/v1/billing/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription_id: summary?.subscription?.razorpay_subscription_id ?? "" }) });
-      const payload = await response.json();
+      const response = await fetch("/api/v1/billing/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscription_id: subID }),
+      });
+      const payload = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(payload.error || "Could not schedule cancellation.");
-      setMessage("Cancellation scheduled for the end of your billing period."); await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not cancel the plan."); }
-    finally { setBusy(""); }
+      setConfirmCancel(false);
+      await load();
+      setNotice("Auto-renewal cancelled. You keep Pro access through the end of your current period.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not cancel the plan.");
+    } finally {
+      setBusy("");
+    }
   }
 
-  async function signOut() {
-    await fetch("/api/auth/sign-out", { method: "POST" });
-    router.push("/");
+  async function validateUpgradePromo() {
+    setUpgradePromoNote("Checking…");
+    setError("");
+    try {
+      const response = await fetch("/api/v1/discounts/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: upgradePromo.trim(), plan_tier: "lifetime", currency: upgradeCurrency }),
+      });
+      const payload = (await response.json()) as { final_amount_minor?: number; error?: string };
+      if (!response.ok) throw new Error(payload.error || "Promo code is not valid for Lifetime.");
+      const finalMinor = Number(payload.final_amount_minor);
+      setValidatedCode(upgradePromo.trim().toUpperCase());
+      setUpgradeFinalMinor(finalMinor);
+      setUpgradePromoNote(`Applied · ${formatMoney(finalMinor, upgradeCurrency)}`);
+      trackEvent("apply_discount", { currency: upgradeCurrency, plan_tier: "lifetime" });
+    } catch (cause) {
+      setValidatedCode("");
+      setUpgradeFinalMinor(null);
+      setUpgradePromoNote(cause instanceof Error ? cause.message : "Could not validate code.");
+    }
   }
 
-  const pro = summary?.subscription?.status === "active";
+  async function upgradeToLifetime() {
+    setBusy("upgrade");
+    setError("");
+    setNotice("");
+    trackEvent("begin_checkout", { currency: upgradeCurrency, plan_tier: "lifetime" });
+    try {
+      const response = await fetch("/api/v1/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan_tier: "lifetime",
+          currency: upgradeCurrency,
+          ...(validatedCode ? { discount_code: validatedCode } : {}),
+        }),
+      });
+      const payload = (await response.json()) as CheckoutPayload;
+      if (response.status === 401) {
+        router.push("/login?redirect_url=%2Faccount");
+        return;
+      }
+      if (!response.ok || payload.configured === false || !payload.key_id) {
+        throw new Error(
+          payload.configured === false
+            ? "Razorpay checkout keys are not configured on this server yet."
+            : payload.error || "Could not start Lifetime upgrade.",
+        );
+      }
+      await loadRazorpay();
+      if (!window.Razorpay) throw new Error("Could not load payment checkout.");
+      const instance = new window.Razorpay({
+        key: payload.key_id,
+        amount: payload.amount,
+        currency: payload.currency ?? upgradeCurrency,
+        name: "Drift",
+        description: "Upgrade to Drift Pro Lifetime",
+        order_id: payload.order_id,
+        handler: async (result: Record<string, string>) => {
+          const verify = await fetch("/api/v1/billing/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              razorpay_order_id: result.razorpay_order_id,
+              razorpay_payment_id: result.razorpay_payment_id,
+              razorpay_signature: result.razorpay_signature,
+            }),
+          });
+          if (verify.ok) {
+            trackEvent("purchase", {
+              currency: upgradeCurrency,
+              plan_tier: "lifetime",
+              transaction_id: result.razorpay_payment_id || result.razorpay_order_id || "",
+            });
+            await load();
+            setNotice("Upgraded to Drift Pro Lifetime!");
+          } else {
+            setError("Payment was captured, awaiting webhook confirmation.");
+          }
+        },
+      });
+      instance.open();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not upgrade to Lifetime.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const sub = summary?.subscription;
+  const pro = sub?.status === "active";
+  const isRecurring = pro && (sub?.plan_tier === "monthly" || sub?.plan_tier === "yearly");
+  const hasCancelScheduled = Boolean(
+    summary?.transitions?.some((item) => item.to_state === "cancel_scheduled") && sub?.status === "active",
+  );
+  const lifetimeBaseMinor = upgradeCurrency === "INR" ? 349900 : 4900;
+
   return (
     <main className="account-shell account-wide">
-      <header className="account-header"><Link className="wordmark" href="/">DRIFT<span> / ACCOUNT</span></Link><button type="button" onClick={() => void signOut()} className="text-button">Sign out</button></header>
-      <div className="account-heading"><p className="eyebrow">YOUR DRIFT ACCESS</p><h1>Account.</h1><p className="muted">Manage the Macs and subscription connected to Drift.</p></div>
-      {message && <p className="notice" role="status">{message}</p>}
-      {summary && <>
-        <section className="account-panel status-panel"><div><p className="eyebrow">CURRENT PLAN</p><h2>{pro ? "Drift Pro" : summary.trial?.status === "active" ? "Free trial" : "No active plan"}</h2><p className="muted">{pro ? `${summary.subscription?.plan_tier} · ${summary.subscription?.currency}` : summary.trial?.status === "active" ? `Trial ends ${date(summary.trial.trial_ends_at)}` : "Choose a plan to keep Drift working across your Macs."}</p></div><span className={`status-pill ${pro ? "is-pro" : ""}`}>{pro ? "PRO ACTIVE" : summary.trial?.status?.toUpperCase() || "INACTIVE"}</span></section>
-        <section className="account-panel"><div className="section-heading"><div><p className="eyebrow">CONNECTED DEVICES</p><h2>Your Macs <span className="muted">{summary.devices?.length ?? 0}/3</span></h2></div><a className="button button-secondary" href="drift://auth/callback">Open Drift</a></div>
-          <div className="device-list">{summary.devices?.length ? summary.devices.map((device) => <article className="device-row" key={device.id}><div><strong>{device.device_name || "Mac"}</strong><p className="muted">{device.app_version ? `Drift ${device.app_version} · ` : ""}Last seen {date(device.last_seen_at)}</p></div><button className="text-button danger" disabled={busy === device.id} onClick={() => void deactivate(device.id)}>{busy === device.id ? "Removing…" : "Deactivate"}</button></article>) : <p className="muted">No Macs connected yet. Sign in from Drift Settings to add one.</p>}</div>
-        </section>
-        <div className="account-columns"><section className="account-panel"><p className="eyebrow">PROMO OR TEAM KEY</p><h2>Redeem a key.</h2><form className="inline-form" onSubmit={redeem}><input aria-label="License key" value={key} onChange={(event) => setKey(event.target.value)} placeholder="DRIFT-XXXX-XXXX-XXXX" required/><button className="button button-primary" disabled={busy === "redeem"}>{busy === "redeem" ? "Checking…" : "Redeem"}</button></form></section>
-          <section className="account-panel"><p className="eyebrow">BILLING</p><h2>{pro ? "Subscription" : "Find your plan."}</h2>{pro ? <><p className="muted">{summary.subscription?.plan_tier} · renews {date(summary.subscription?.current_period_end)}</p><button className="text-button danger" onClick={() => void cancelPlan()} disabled={busy === "cancel"}>{busy === "cancel" ? "Updating…" : "Cancel renewal"}</button></> : <Link className="button button-primary" href="/#pricing">View plans</Link>}</section></div>
-      </>}
-      <footer className="account-footer">Drift keeps your Mac activity private. Account data is used for access and billing only.</footer>
+      <header className="account-header">
+        <Link className="wordmark" href="/">
+          <span className="wordmark-mark">d</span> drift <span>/ ACCOUNT</span>
+        </Link>
+        <div className="account-header-links">
+          <Link className="text-button" href="/#pricing">
+            Pricing
+          </Link>
+          <Show when="signed-in">
+            <UserButton />
+            <button type="button" onClick={() => void signOut({ redirectUrl: "/" })} className="text-button">
+              Sign out
+            </button>
+          </Show>
+          <Show when="signed-out">
+            <Link className="text-button" href="/login">
+              Sign in
+            </Link>
+          </Show>
+        </div>
+      </header>
+
+      <div className="account-heading">
+        <p className="eyebrow">YOUR DRIFT ACCESS</p>
+        <h1>Account.</h1>
+        <p className="muted">Manage your Drift subscription, promo keys, and up to 3 connected Macs.</p>
+      </div>
+
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p className="notice is-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {summary && (
+        <>
+          <section className="account-panel status-panel">
+            <div>
+              <p className="eyebrow">CURRENT PLAN</p>
+              <h2>
+                {pro
+                  ? `Drift Pro · ${formatPlanLabel(sub?.plan_tier)}`
+                  : summary.trial?.status === "active"
+                  ? `Free trial · ${trialDaysLeft}d left`
+                  : "No active plan"}
+              </h2>
+              <p className="muted">
+                {pro
+                  ? sub?.plan_tier === "lifetime"
+                    ? "Lifetime license · never expires"
+                    : sub?.current_period_end
+                    ? `${hasCancelScheduled ? "Ends on" : "Renews"} ${formatDate(sub.current_period_end)}`
+                    : `${formatPlanLabel(sub?.plan_tier)} active · ${sub?.currency}`
+                  : summary.trial?.status === "active"
+                  ? `14-day trial ends ${formatDate(summary.trial.trial_ends_at)}`
+                  : "Choose a plan to unlock Drift across your Macs."}
+              </p>
+            </div>
+            <span className={`status-pill ${pro ? "is-pro" : ""}`}>
+              {pro
+                ? hasCancelScheduled
+                  ? "CANCEL SCHEDULED"
+                  : "PRO ACTIVE"
+                : summary.trial?.status?.toUpperCase() || "INACTIVE"}
+            </span>
+          </section>
+
+          <section className="account-panel">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">CONNECTED MACS</p>
+                <h2>
+                  Your Macs <span className="muted">{summary.devices?.length ?? 0} / 3</span>
+                </h2>
+              </div>
+              <a className="button button-secondary" href="drift://auth/callback">
+                Open Drift App
+              </a>
+            </div>
+            <div className="device-list">
+              {summary.devices?.length ? (
+                summary.devices.map((device) => (
+                  <article className="device-row" key={device.id}>
+                    <div>
+                      <strong>{device.device_name || "Mac"}</strong>
+                      <p className="muted">
+                        {device.app_version ? `Drift ${device.app_version} · ` : ""}
+                        Last seen {formatDate(device.last_seen_at)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-button danger"
+                      disabled={busy === device.id}
+                      onClick={() => void deactivate(device.id)}
+                    >
+                      {busy === device.id ? "Removing…" : "Deactivate"}
+                    </button>
+                  </article>
+                ))
+              ) : (
+                <p className="muted">No Macs linked yet. Open Drift → Settings → License and click Sign in with Drift.</p>
+              )}
+            </div>
+          </section>
+
+          <div className="account-columns">
+            <section className="account-panel">
+              <p className="eyebrow">PROMO OR TEAM KEY</p>
+              <h2>Redeem a key.</h2>
+              <p className="muted">Have a complimentary or team code from Drift? Apply it to unlock Pro right away.</p>
+              <form className="inline-form" onSubmit={redeem}>
+                <input
+                  aria-label="License key"
+                  value={key}
+                  onChange={(event) => setKey(event.target.value.toUpperCase())}
+                  placeholder="DRIFT-XXXX-XXXX-XXXX"
+                  required
+                />
+                <button className="button button-primary" disabled={busy === "redeem"}>
+                  {busy === "redeem" ? "Checking…" : "Redeem"}
+                </button>
+              </form>
+            </section>
+
+            <section className="account-panel">
+              <p className="eyebrow">BILLING &amp; UPGRADES</p>
+              <h2>{isRecurring ? "Upgrade or cancel." : pro ? "Plan status." : "Find your plan."}</h2>
+
+              {isRecurring ? (
+                <div className="account-billing-stack">
+                  <div className="upgrade-box">
+                    <div className="upgrade-box-head">
+                      <div>
+                        <strong>Switch to Lifetime</strong>
+                        <p className="muted">
+                          Pay once ({formatMoney(upgradeFinalMinor ?? lifetimeBaseMinor, upgradeCurrency)}), cancel recurring renewals automatically.
+                        </p>
+                      </div>
+                      <div className="currency-mini" role="group" aria-label="Upgrade currency">
+                        <button
+                          type="button"
+                          className={upgradeCurrency === "INR" ? "active" : ""}
+                          onClick={() => {
+                            setUpgradeCurrency("INR");
+                            setValidatedCode("");
+                            setUpgradeFinalMinor(null);
+                            setUpgradePromoNote("");
+                          }}
+                        >
+                          ₹
+                        </button>
+                        <button
+                          type="button"
+                          className={upgradeCurrency === "USD" ? "active" : ""}
+                          onClick={() => {
+                            setUpgradeCurrency("USD");
+                            setValidatedCode("");
+                            setUpgradeFinalMinor(null);
+                            setUpgradePromoNote("");
+                          }}
+                        >
+                          $
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="inline-form">
+                      <input
+                        aria-label="Lifetime upgrade promo code"
+                        value={upgradePromo}
+                        onChange={(event) => setUpgradePromo(event.target.value)}
+                        placeholder="Promo code (optional)"
+                      />
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        disabled={!upgradePromo.trim()}
+                        onClick={() => void validateUpgradePromo()}
+                      >
+                        Apply
+                      </button>
+                    </div>
+                    {upgradePromoNote && <p className="muted">{upgradePromoNote}</p>}
+
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      disabled={busy === "upgrade"}
+                      onClick={() => void upgradeToLifetime()}
+                    >
+                      {busy === "upgrade" ? <LoaderCircle size={15} className="spin" /> : null}
+                      Upgrade to Lifetime · {formatMoney(upgradeFinalMinor ?? lifetimeBaseMinor, upgradeCurrency)}
+                      <ArrowUpRight size={15} />
+                    </button>
+                  </div>
+
+                  {sub?.razorpay_subscription_id && !hasCancelScheduled && (
+                    <div className="cancel-box">
+                      {!confirmCancel ? (
+                        <button type="button" className="text-button danger" onClick={() => setConfirmCancel(true)}>
+                          Cancel subscription renewal
+                        </button>
+                      ) : (
+                        <div className="cancel-confirm">
+                          <span>Cancel auto-renewal at period end?</span>
+                          <div>
+                            <button
+                              type="button"
+                              className="text-button danger"
+                              disabled={busy === "cancel"}
+                              onClick={() => void cancelPlan()}
+                            >
+                              {busy === "cancel" ? "Cancelling…" : "Confirm cancel"}
+                            </button>
+                            <button type="button" className="text-button" onClick={() => setConfirmCancel(false)}>
+                              Keep plan
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : pro ? (
+                <p className="muted">
+                  {sub?.plan_tier === "lifetime"
+                    ? "You own Drift Pro Lifetime across up to 3 connected Macs."
+                    : `Your ${formatPlanLabel(sub?.plan_tier)} access is active.`}
+                </p>
+              ) : (
+                <Link className="button button-primary" href="/#pricing">
+                  View plans <ArrowUpRight size={15} />
+                </Link>
+              )}
+            </section>
+          </div>
+
+          {summary.transitions && summary.transitions.length > 0 && (
+            <section className="account-panel">
+              <p className="eyebrow">HISTORY</p>
+              <h2>Recent account transitions</h2>
+              <div className="device-list">
+                {summary.transitions.slice(0, 6).map((item, idx) => (
+                  <article className="device-row" key={item.id ?? `${item.created_at}-${idx}`}>
+                    <div>
+                      <strong>
+                        {item.from_state} → {item.to_state}
+                      </strong>
+                      <p className="muted">{item.trigger_source.replaceAll("_", " ")}</p>
+                    </div>
+                    <span className="muted">{formatDate(item.created_at)}</span>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      <footer className="account-footer">
+        Drift keeps your Mac activity private. Account data is used for access and billing only.
+      </footer>
     </main>
+  );
+}
+
+export default function AccountPage() {
+  return (
+    <Suspense fallback={<main className="account-shell"><p className="muted">Loading account…</p></main>}>
+      <AccountContent />
+    </Suspense>
   );
 }

@@ -1,34 +1,40 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { clerkMiddleware } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
 
 const allowedAdminEmails = (process.env.ADMIN_EMAILS ?? "")
   .split(",")
   .map((email) => email.trim().toLowerCase())
   .filter(Boolean);
 
-export function proxy(request: NextRequest) {
+export default clerkMiddleware(async (auth, request) => {
   const hostname = request.headers.get("host") ?? "";
   const configuredAdminHost = process.env.ADMIN_HOST?.trim().toLowerCase();
   const adminHostConfigured = Boolean(configuredAdminHost);
-  const adminHost = adminHostConfigured
-    && hostname.split(":")[0]?.toLowerCase() === configuredAdminHost;
-  const adminPath = request.nextUrl.pathname === "/admin" || request.nextUrl.pathname.startsWith("/admin/");
+  const isAdminHost = adminHostConfigured && hostname.split(":")[0]?.toLowerCase() === configuredAdminHost;
+  const isAdminPath = request.nextUrl.pathname === "/admin" || request.nextUrl.pathname.startsWith("/admin/");
 
-  if (adminHost && !adminPath && request.nextUrl.pathname === "/") {
+  if (isAdminHost && !isAdminPath && request.nextUrl.pathname === "/") {
     const destination = request.nextUrl.clone();
     destination.pathname = "/admin";
     return NextResponse.rewrite(destination);
   }
-  if (adminHostConfigured && adminPath && !adminHost) return new NextResponse(null, { status: 404 });
-  if (adminPath) {
-    const sessionCookie = request.cookies.get("better-auth.session_token")?.value
-      ?? request.cookies.get("__Secure-better-auth.session_token")?.value;
-    if (!sessionCookie) return new NextResponse(null, { status: 404 });
-    // The authoritative role and allowlist checks run in the server layout.
-    if (!allowedAdminEmails.length) return new NextResponse(null, { status: 404 });
+  if (adminHostConfigured && isAdminPath && !isAdminHost) {
+    return new NextResponse(null, { status: 404 });
   }
-  return NextResponse.next();
-}
+  if (isAdminPath) {
+    if (!allowedAdminEmails.length) {
+      return new NextResponse(null, { status: 404 });
+    }
+    const { userId } = await auth();
+    if (!userId) {
+      return new NextResponse(null, { status: 404 });
+    }
+  }
+});
 
 export const config = {
-  matcher: ["/", "/admin/:path*"],
+  matcher: [
+    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    "/(api|trpc)(.*)",
+  ],
 };

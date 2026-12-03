@@ -1,6 +1,6 @@
-import { auth } from "@/lib/auth";
+import { auth } from "@clerk/nextjs/server";
 import { adminEmailAllowed } from "@/lib/admin-access";
-import { headers } from "next/headers";
+import { ensureClerkUserSynced } from "@/lib/clerk-sync";
 
 type SupportedMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type ProxyContext = { params: Promise<{ path: string[] }> };
@@ -10,17 +10,27 @@ async function proxyRequest(request: Request, context: ProxyContext) {
   const upstreamBase = process.env.GO_BACKEND_URL;
   if (!upstreamBase) return Response.json({ error: "backend_unavailable" }, { status: 503 });
 
-  const incomingHeaders = await headers();
-  const current = await auth.api.getSession({ headers: incomingHeaders });
+  const { userId, getToken } = await auth();
   const isAdminRoute = path[0] === "admin";
-  if (isAdminRoute && (current?.user.role !== "admin" || !adminEmailAllowed(current.user.email))) {
-    return Response.json({ error: "not_found" }, { status: 404 });
+
+  let syncedUser: Awaited<ReturnType<typeof ensureClerkUserSynced>> = null;
+  if (userId) {
+    syncedUser = await ensureClerkUserSynced();
+  }
+
+  if (isAdminRoute) {
+    if (!userId || !syncedUser) {
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    }
+    if (syncedUser.role !== "admin" || !adminEmailAllowed(syncedUser.email)) {
+      return Response.json({ error: "forbidden" }, { status: 403 });
+    }
   }
 
   let authorization: string | undefined;
-  if (current) {
-    const token = await auth.api.getToken({ headers: incomingHeaders });
-    if (token?.token) authorization = `Bearer ${token.token}`;
+  if (userId) {
+    const token = await getToken();
+    if (token) authorization = `Bearer ${token}`;
   } else if (!isAdminRoute) {
     authorization = request.headers.get("authorization") ?? undefined;
   }
