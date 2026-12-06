@@ -17,7 +17,7 @@ Work phase-by-phase and verify every gate before advancing.
 
 ## Phase B1 — Infrastructure, PostgreSQL Schema & Go Backend (`Desktop/landing page`)
 - [x] Verify/install Go (`brew install go`) and PostgreSQL 16 (Docker Compose + local `postgresql@16` fallback).
-- [x] Create `docker-compose.yml`, `.env.example`, and `db/migrations/001_init.sql` + `002_clerk_identity.sql` with separated `trial_users`, `pro_subscriptions`, `subscription_transitions`, `devices`, `mac_auth_codes`, `license_keys`, `license_redemptions`, `discounts`, `discount_redemptions`, `analytics_events`, `github_releases_cache`.
+- [x] Create `docker-compose.yml`, `.env.example`, and `db/migrations/001_init.sql` + `002_clerk_identity.sql` + `003_solo_pro_and_addons.sql` with separated `trial_users`, `pro_subscriptions` (`unlocked_addons`, `pending_plan_tier`), `subscription_transitions`, `devices`, `mac_auth_codes`, `license_keys`, `license_redemptions`, `discounts`, `discount_redemptions`, `analytics_events`, `github_releases_cache`.
 - [x] Implement Go server (`backend/`): `chi` router, `pgx/v5` repository layer, Clerk JWKS JWT verifier (`keyfunc/v3` + Postgres/Clerk user enrichment), opaque SHA-256 `device_token` auth.
 - [x] Implement Go handlers:
   - `/v1/health`, `/v1/releases/latest`, `/v1/events/track`
@@ -36,7 +36,7 @@ Work phase-by-phase and verify every gate before advancing.
 - [x] Implement `/api/v1/[...path]` BFF proxy forwarding Clerk JWTs (`getToken()`) to Go and Mac `device_token` passthrough.
 - [x] Implement `src/proxy.ts` (`clerkMiddleware`) & `/admin/layout.tsx` strict isolation (`ADMIN_HOST` support, `404` for non-admins, `401`/`403` on `/api/v1/admin/*`, zero public links).
 - [x] Build the 6-chapter **Hardware Editorial** landing page (`/`): Three.js/R3F interactive 3D MacBook Pro with live Kuro notch + GSAP ScrollTrigger + Lenis + Watch Engine interactive stacked-banner simulator + Claude Code CLI scrollytelling + INR/USD Pricing + FAQ + Razorpay Checkout modal.
-- [x] Build `/login/[[...login]]`, `/sign-up/[[...sign-up]]`, `/auth/mac-callback` (`drift://auth/callback?code=...`), and `/account` (trial/pro badge, 3-Mac device list, promo key redemption, Monthly/Yearly → Lifetime upgrade & cancel).
+- [x] Build `/login/[[...login]]`, `/sign-up/[[...sign-up]]`, `/auth/mac-callback` (`drift://auth/callback?code=...`), and `/account` (Free Core + trial/Pro badge, unlocked add-ons, 3-Mac device list, promo key redemption, Solo Pro / Founder's Pack one-time checkout & legacy cancel).
 - [x] Build isolated `/admin` portal: Overview & 30-day Trend/Funnel Analytics, Trial Users, Pro Subscribers & Transitions, License Key Generator & Tracker, Discounts & Coupons, GitHub Releases.
 **Done when:** `cd web && npm run lint && npm run build` pass cleanly and browser inspection verifies all 6 scroll chapters, 3D scene, Clerk auth UI (`/login` & `/sign-up`), `/account`, and `/admin` isolation (`404` when non-admin).
 

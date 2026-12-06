@@ -5,12 +5,14 @@ import (
 	"strings"
 )
 
-// Plan tiers supported by Drift billing.
+// Plan tiers supported by Drift billing and legacy compatibility.
 const (
-	TierMonthly    = "monthly"
-	TierYearly     = "yearly"
-	TierLifetime   = "lifetime"
-	TierAdminGrant = "admin_grant"
+	TierSoloPro      = "solo_pro"
+	TierFoundersPack = "founders_pack"
+	TierMonthly      = "monthly"
+	TierYearly       = "yearly"
+	TierLifetime     = "lifetime"
+	TierAdminGrant   = "admin_grant"
 )
 
 // Supported currencies in minor units (paise / cents).
@@ -19,12 +21,54 @@ const (
 	CurrencyUSD = "USD"
 )
 
+// IsOneTimeTier reports whether the plan tier never expires on a recurring cycle.
+func IsOneTimeTier(tier string) bool {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case TierSoloPro, TierFoundersPack, TierLifetime:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidPlanTier reports whether tier is accepted by the database schema.
+func IsValidPlanTier(tier string) bool {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case TierSoloPro, TierFoundersPack, TierLifetime, TierAdminGrant, TierMonthly, TierYearly:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultAddonsForTier returns add-on identifiers automatically unlocked by a plan tier.
+func DefaultAddonsForTier(tier string) []string {
+	if strings.ToLower(strings.TrimSpace(tier)) == TierFoundersPack {
+		return []string{"founders_skins"}
+	}
+	return []string{}
+}
+
 // BaseAmountMinor returns the canonical list price in minor units (paise for INR, cents for USD).
 func BaseAmountMinor(tier, currency string) (int, error) {
 	normTier := strings.ToLower(strings.TrimSpace(tier))
 	normCurrency := strings.ToUpper(strings.TrimSpace(currency))
 
 	switch normTier {
+	case TierSoloPro:
+		switch normCurrency {
+		case CurrencyINR:
+			return 99900, nil
+		case CurrencyUSD:
+			return 1499, nil
+		}
+	case TierFoundersPack:
+		switch normCurrency {
+		case CurrencyINR:
+			return 169900, nil
+		case CurrencyUSD:
+			return 1999, nil
+		}
 	case TierMonthly:
 		switch normCurrency {
 		case CurrencyINR:

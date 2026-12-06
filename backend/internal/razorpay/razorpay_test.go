@@ -53,6 +53,20 @@ func TestVerifyCheckoutSignatures(t *testing.T) {
 }
 
 func TestPricingAndDiscounts(t *testing.T) {
+	soloUSD, err := BaseAmountMinor(TierSoloPro, CurrencyUSD)
+	if err != nil || soloUSD != 1499 {
+		t.Fatalf("expected solo_pro USD 1499, got %d (err=%v)", soloUSD, err)
+	}
+	founderINR, err := BaseAmountMinor(TierFoundersPack, CurrencyINR)
+	if err != nil || founderINR != 169900 {
+		t.Fatalf("expected founders_pack INR 169900, got %d (err=%v)", founderINR, err)
+	}
+	if !IsOneTimeTier(TierSoloPro) || !IsOneTimeTier(TierFoundersPack) || !IsOneTimeTier(TierLifetime) || IsOneTimeTier(TierMonthly) {
+		t.Fatalf("unexpected IsOneTimeTier results")
+	}
+	if addons := DefaultAddonsForTier(TierFoundersPack); len(addons) != 1 || addons[0] != "founders_skins" {
+		t.Fatalf("expected founders_skins addon, got %v", addons)
+	}
 	amt, err := BaseAmountMinor(TierYearly, CurrencyINR)
 	if err != nil || amt != 149900 {
 		t.Fatalf("expected 149900, got %d (err=%v)", amt, err)

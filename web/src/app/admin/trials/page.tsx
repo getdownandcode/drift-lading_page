@@ -110,6 +110,7 @@ export default function TrialsPage() {
     setBusy(id);
     setIsError(false);
     try {
+      const permanent = planTier === "solo_pro" || planTier === "founders_pack" || planTier === "lifetime";
       const response = await fetch(`/api/v1/admin/trials/${encodeURIComponent(id)}/convert`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -117,7 +118,7 @@ export default function TrialsPage() {
           user_id: userId,
           plan_tier: planTier,
           currency: "INR",
-          duration_days: planTier === "lifetime" ? 0 : durationDays,
+          duration_days: permanent ? 0 : durationDays,
         }),
       });
       const payload = (await response.json()) as { error?: string };
@@ -227,10 +228,10 @@ export default function TrialsPage() {
           <label>
             Convert tier
             <select name="plan_tier">
+              <option value="solo_pro">solo_pro</option>
+              <option value="founders_pack">founders_pack</option>
               <option value="admin_grant">admin_grant</option>
-              <option value="monthly">monthly</option>
-              <option value="yearly">yearly</option>
-              <option value="lifetime">lifetime</option>
+              <option value="lifetime">lifetime (legacy)</option>
             </select>
           </label>
           <label>Grant days<input name="duration_days" type="number" min="0" defaultValue="365" /></label>

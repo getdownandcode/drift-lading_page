@@ -60,12 +60,7 @@ Social OAuth providers (Google, Notion, Slack), Phone/SMS OTP, Username, and Ema
 ## 2. Setting Up Razorpay (After Website Review)
 
 1. Create a Razorpay account, complete KYC, and enable **International Payments** if charging `USD` alongside `INR`.
-2. In Razorpay Dashboard → **Subscriptions → Plans**, create 4 plans:
-   - Monthly INR (`₹199 / month`) → copy `plan_...` to `RAZORPAY_PLAN_MONTHLY_INR`
-   - Monthly USD (`$3.99 / month`) → copy `plan_...` to `RAZORPAY_PLAN_MONTHLY_USD`
-   - Yearly INR (`₹1,499 / year`) → copy `plan_...` to `RAZORPAY_PLAN_YEARLY_INR`
-   - Yearly USD (`$24 / year`) → copy `plan_...` to `RAZORPAY_PLAN_YEARLY_USD`
-   *(Lifetime orders use dynamic Razorpay Orders—no Plan ID needed.)*
+2. **One-Time Solo Pro & Founder's Pack (Recommended for v1.1):** Both `solo_pro` (`₹999` / `$14.99` launch) and `founders_pack` (`₹1,699` / `$19.99` once) use dynamic **Razorpay Orders** — **no Razorpay Plan IDs or Offers required**, and promo codes work directly. *(Legacy `RAZORPAY_PLAN_*` env vars remain optional only if you still have older recurring subscriptions to reconcile via webhooks.)*
 3. In **Account & Settings → API Keys**, generate **Test** keys first (`rzp_test_...`) and later **Live** keys (`rzp_live_...`). Put them in `RAZORPAY_KEY_ID`, `NEXT_PUBLIC_RAZORPAY_KEY_ID`, and `RAZORPAY_KEY_SECRET`.
 4. In **Account & Settings → Webhooks**, add webhook URL:
    `https://<your-api-or-domain>/v1/webhooks/razorpay`

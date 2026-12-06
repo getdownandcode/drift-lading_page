@@ -84,7 +84,8 @@ func (h *Handler) AccountSummary(w http.ResponseWriter, r *http.Request) {
 	subscription, err := scanOptionalRow(r, h.pool, `
 		SELECT json_build_object('id', id, 'plan_tier', plan_tier, 'currency', currency,
 		 'amount_minor', amount_minor, 'status', status, 'current_period_end', current_period_end,
-		 'razorpay_subscription_id', razorpay_subscription_id)
+		 'razorpay_subscription_id', razorpay_subscription_id,
+		 'unlocked_addons', COALESCE(unlocked_addons, '{}'::text[]))
 		FROM pro_subscriptions WHERE user_id=$1
 	`, claims.UserID)
 	if err != nil {
@@ -151,13 +152,19 @@ func readEntitlement(ctx context.Context, q interface {
 }, userID string) (map[string]any, error) {
 	var tier, status string
 	var end *time.Time
+	var storedAddons []string
 	err := q.QueryRow(ctx, `
-		SELECT plan_tier, status, current_period_end FROM pro_subscriptions
+		SELECT plan_tier, status, current_period_end, COALESCE(unlocked_addons, '{}'::text[]) FROM pro_subscriptions
 		WHERE user_id=$1 AND status IN ('active', 'authenticated') AND (current_period_end IS NULL OR current_period_end > now())
 		LIMIT 1
-	`, userID).Scan(&tier, &status, &end)
+	`, userID).Scan(&tier, &status, &end, &storedAddons)
 	if err == nil {
-		return map[string]any{"status": "licensed", "plan_tier": tier, "current_period_end": end}, nil
+		return map[string]any{
+			"status":             "licensed",
+			"plan_tier":          tier,
+			"current_period_end": end,
+			"unlocked_addons":    mergeAddonsForTier(tier, storedAddons),
+		}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -168,7 +175,28 @@ func readEntitlement(ctx context.Context, q interface {
 		return nil, err
 	}
 	if trialEnds != nil && trialEnds.After(time.Now()) {
-		return map[string]any{"status": "trial", "plan_tier": nil, "trial_ends_at": trialEnds, "current_period_end": nil}, nil
+		return map[string]any{"status": "trial", "plan_tier": nil, "trial_ends_at": trialEnds, "current_period_end": nil, "unlocked_addons": []string{}}, nil
 	}
-	return map[string]any{"status": "expired", "plan_tier": nil, "trial_ends_at": trialEnds, "current_period_end": nil}, nil
+	return map[string]any{"status": "expired", "plan_tier": nil, "trial_ends_at": trialEnds, "current_period_end": nil, "unlocked_addons": []string{}}, nil
+}
+
+func mergeAddonsForTier(tier string, stored []string) []string {
+	seen := make(map[string]struct{}, len(stored)+1)
+	out := make([]string, 0, len(stored)+1)
+	for _, item := range stored {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	if strings.ToLower(strings.TrimSpace(tier)) == "founders_pack" {
+		if _, ok := seen["founders_skins"]; !ok {
+			out = append(out, "founders_skins")
+		}
+	}
+	return out
 }

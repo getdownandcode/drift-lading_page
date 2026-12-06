@@ -83,6 +83,26 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func pathID(r *http.Request) string { return strings.TrimSpace(chi.URLParam(r, "id")) }
 
+func isAllowedPlanTier(tier string) bool {
+	switch tier {
+	case "solo_pro", "founders_pack", "lifetime", "admin_grant", "monthly", "yearly":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOneTimePlanTier(tier string) bool {
+	return tier == "solo_pro" || tier == "founders_pack" || tier == "lifetime"
+}
+
+func defaultAddons(tier string) []string {
+	if tier == "founders_pack" {
+		return []string{"founders_skins"}
+	}
+	return []string{}
+}
+
 func generateKeyCode() (string, error) {
 	bytes := make([]byte, 12)
 	if _, err := rand.Read(bytes); err != nil {

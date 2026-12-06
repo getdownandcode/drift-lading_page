@@ -13,7 +13,7 @@ A production-grade product website, authentication/subscription platform, Go API
   3. **The Watch Engine — Midnight Studio Slate (`#0B111E`):** Interactive simulator where visitors toggle App Rules, Process Regex, Network Downloads, CPU Suggestions (`>60%` for `60s`), and Battery Guard (`<20%`) and see Kuro + `pmset` status react live.
   4. **Claude Code & CLI — Phosphor Terminal (`#07130F`):** Split scrollytelling view of `drift run`, `drift watch --pid`, and Claude Code hooks (`working` -> `waiting` -> `done`) synced to animated notch/stacked banner previews.
   5. **Native Craft & Privacy — Soft Silver Pearl (`#ECEFF3`):** `< 0.5%` idle CPU, `< 60 MB` RAM, Apple Silicon + Intel, notched & non-notched floating pill showcase, zero Mac telemetry guarantee.
-  6. **Pricing & Checkout — Deep Carbon (`#080A0F`):** 14-day free trial + **Pro Monthly (`₹199` / `$3.99`)**, **Pro Yearly (`₹1,499` / `$24`)**, and **Lifetime (`₹3,499` / `$49`)** with `INR ₹` / `USD $` switcher, promo/discount code validator, and Razorpay Checkout trigger.
+  6. **Pricing & Checkout — Deep Carbon (`#080A0F`):** **Free Core & 14-Day Trial** (`₹0` / `$0` forever: manual keep-awake, 1 watch rule, 1 agent integration, 5-item tray, basic Kuro skin; 14-day full Pro trial with zero card/login), **Solo Pro — One-Time Purchase (`₹999` launch / `₹1,999` regular · `$14.99` launch / `$24` regular, up to 3 Macs)**, and **Founder's Pack — Pro + Kuro Skin DLC (`₹1,699` / `$19.99` once)** with `INR ₹` / `USD $` switcher, promo/discount code validator, and one-time Razorpay Order Checkout trigger.
 
 ---
 
@@ -31,7 +31,8 @@ A production-grade product website, authentication/subscription platform, Go API
 - Displays current status (`Trial: X days remaining` or `Pro Active — Plan & Renewal Date`).
 - Lists connected Macs (up to `3` slots) with remote **Deactivate Device** action.
 - **"Open Drift App"** button triggering `drift://auth/callback` for instant Mac sync.
-- **Upgrade / Cancel Subscription:** Upgrade Monthly/Yearly to Lifetime, or cancel auto-renewal cleanly via Razorpay API.
+- **Free Core Fallback:** After the 14-day Pro trial ends, Free Core keeps working forever instead of locking out the app (never interrupting an active job).
+- **Upgrade / Legacy Cancel:** Upgrade Free/Trial or Solo Pro (`monthly`/`yearly` legacy) to **Solo Pro** / **Founder's Pack** via one-time Razorpay Order, or cancel legacy auto-renewal cleanly via Razorpay API.
 - **Redeem Promo / Team Key:** Optional input for users who received a complimentary/team key from the admin.
 
 ---

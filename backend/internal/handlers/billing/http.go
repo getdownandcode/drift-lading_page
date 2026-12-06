@@ -96,6 +96,10 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	tier := strings.ToLower(strings.TrimSpace(input.PlanTier))
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if !razorpay.IsOneTimeTier(tier) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Drift Pro uses one-time Solo Pro or Founder's Pack checkout"})
+		return
+	}
 	base, err := razorpay.BaseAmountMinor(tier, currency)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported plan or currency"})
@@ -113,17 +117,14 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 			serverError(w, "look up discount", err)
 			return
 		}
-		if (tier == razorpay.TierMonthly || tier == razorpay.TierYearly) && d.RazorpayOffer == "" {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "recurring discounts require a linked Razorpay offer"})
-			return
-		}
 	}
 	var currentPlan, currentStatus string
 	statusErr := s.pool.QueryRow(r.Context(), `SELECT plan_tier, status FROM pro_subscriptions WHERE user_id = $1`, claims.UserID).Scan(&currentPlan, &currentStatus)
-	isUpgradeToLifetime := statusErr == nil && (currentStatus == "active" || currentStatus == "past_due") &&
-		tier == razorpay.TierLifetime && (currentPlan == razorpay.TierMonthly || currentPlan == razorpay.TierYearly)
-	if statusErr == nil && (currentStatus == "active" || currentStatus == "past_due") && !isUpgradeToLifetime {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
+	hasActivePro := statusErr == nil && (currentStatus == "active" || currentStatus == "past_due")
+	isUpgrade := hasActivePro && ((currentPlan == razorpay.TierMonthly || currentPlan == razorpay.TierYearly) ||
+		(currentPlan == razorpay.TierSoloPro && (tier == razorpay.TierFoundersPack || tier == razorpay.TierLifetime)))
+	if hasActivePro && !isUpgrade {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro license already exists"})
 		return
 	}
 	if statusErr != nil && !errors.Is(statusErr, pgx.ErrNoRows) {
@@ -139,47 +140,24 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var subscriptionID, orderID string
-	if tier == razorpay.TierLifetime {
-		order, createErr := s.payments.CreateOrder(r.Context(), razorpay.CreateOrderRequest{
-			Amount: amount, Currency: currency,
-			Receipt: "drift-" + claims.UserID,
-			Notes:   checkoutNotes(claims.UserID, tier, currency, d),
-		})
-		if createErr != nil {
-			slog.Error("create Razorpay order", "err", createErr)
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not start checkout"})
-			return
-		}
-		orderID = order.ID
-	} else {
-		planID := s.config.RazorpayPlanID(tier, currency)
-		if planID == "" {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Razorpay plan is not configured"})
-			return
-		}
-		createReq := razorpay.CreateSubscriptionRequest{
-			PlanID: planID, TotalCount: 120, CustomerNotify: 1,
-			Notes: checkoutNotes(claims.UserID, tier, currency, d),
-		}
-		if d != nil {
-			createReq.OfferID = d.RazorpayOffer
-		}
-		subscription, createErr := s.payments.CreateSubscription(r.Context(), createReq)
-		if createErr != nil {
-			slog.Error("create Razorpay subscription", "err", createErr)
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not start checkout"})
-			return
-		}
-		subscriptionID = subscription.ID
+	order, createErr := s.payments.CreateOrder(r.Context(), razorpay.CreateOrderRequest{
+		Amount: amount, Currency: currency,
+		Receipt: "drift-" + claims.UserID,
+		Notes:   checkoutNotes(claims.UserID, tier, currency, d),
+	})
+	if createErr != nil {
+		slog.Error("create Razorpay order", "err", createErr)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not start checkout"})
+		return
 	}
+	orderID := order.ID
 
-	if isUpgradeToLifetime {
+	if isUpgrade {
 		tag, execErr := s.pool.Exec(r.Context(), `
 			UPDATE pro_subscriptions
-			SET razorpay_order_id = $2, discount_code_id = COALESCE($3, discount_code_id), updated_at = now()
-			WHERE user_id = $1 AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly')
-		`, claims.UserID, orderID, discountID(d))
+			SET razorpay_order_id = $2, pending_plan_tier = $3, discount_code_id = COALESCE($4, discount_code_id), updated_at = now()
+			WHERE user_id = $1 AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly', 'solo_pro')
+		`, claims.UserID, orderID, tier, discountID(d))
 		if execErr != nil {
 			serverError(w, "save upgrade checkout", execErr)
 			return
@@ -191,31 +169,29 @@ func (s *Service) Checkout(w http.ResponseWriter, r *http.Request) {
 	} else {
 		tag, execErr := s.pool.Exec(r.Context(), `
 			INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status,
-			  razorpay_subscription_id, razorpay_order_id, discount_code_id)
-			VALUES ($1, $2, $3, $4, 'created', NULLIF($5, ''), NULLIF($6, ''), $7)
+			  razorpay_subscription_id, razorpay_order_id, discount_code_id, unlocked_addons, pending_plan_tier)
+			VALUES ($1, $2, $3, $4, 'created', NULL, $5, $6, $7, NULL)
 			ON CONFLICT (user_id) DO UPDATE SET plan_tier = EXCLUDED.plan_tier,
 			  currency = EXCLUDED.currency, amount_minor = EXCLUDED.amount_minor,
-			  status = 'created', razorpay_subscription_id = EXCLUDED.razorpay_subscription_id,
+			  status = 'created', razorpay_subscription_id = NULL,
 			  razorpay_order_id = EXCLUDED.razorpay_order_id, discount_code_id = EXCLUDED.discount_code_id,
-			  updated_at = now()
+			  unlocked_addons = EXCLUDED.unlocked_addons, pending_plan_tier = NULL, updated_at = now()
 			WHERE pro_subscriptions.status NOT IN ('active', 'past_due')
-		`, claims.UserID, tier, currency, amount, subscriptionID, orderID, discountID(d))
+		`, claims.UserID, tier, currency, amount, orderID, discountID(d), razorpay.DefaultAddonsForTier(tier))
 		if execErr != nil {
 			serverError(w, "save checkout", execErr)
 			return
 		}
 		if tag.RowsAffected() != 1 {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro subscription already exists"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "an active Pro license already exists"})
 			return
 		}
 	}
-	response := map[string]any{"configured": true, "key_id": s.config.RazorpayKeyID, "plan_tier": tier, "currency": currency, "amount": amount, "amount_saved": saved, "upgrade": isUpgradeToLifetime}
-	if subscriptionID != "" {
-		response["subscription_id"] = subscriptionID
-	} else {
-		response["order_id"] = orderID
-	}
-	writeJSON(w, http.StatusCreated, response)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"configured": true, "key_id": s.config.RazorpayKeyID, "plan_tier": tier,
+		"currency": currency, "amount": amount, "amount_saved": saved,
+		"upgrade": isUpgrade, "order_id": orderID,
+	})
 }
 
 type verifyRequest struct {
@@ -259,11 +235,11 @@ func (s *Service) Verify(w http.ResponseWriter, r *http.Request) {
 			SELECT EXISTS(
 				SELECT 1 FROM pro_subscriptions
 				WHERE user_id = $1 AND razorpay_order_id = $2
-				  AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly')
+				  AND status IN ('active', 'past_due') AND plan_tier IN ('monthly', 'yearly', 'solo_pro')
 			)
 		`, claims.UserID, input.OrderID).Scan(&upgradeMatches)
 		if checkErr == nil && upgradeMatches {
-			writeJSON(w, http.StatusAccepted, map[string]string{"status": "upgrading", "message": "lifetime upgrade confirmation is being finalized"})
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "upgrading", "message": "Pro upgrade confirmation is being finalized"})
 			return
 		}
 	}

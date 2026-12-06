@@ -81,6 +81,7 @@ type webhookPayment struct {
 	subscriptionID string
 	orderID        string
 	paymentID      string
+	planTierHint   string
 	amountMinor    int
 	currency       string
 	currentStart   *time.Time
@@ -130,6 +131,9 @@ func webhookInfo(event razorpay.WebhookEvent) webhookPayment {
 		if p.Entity.Currency != "" {
 			info.currency = strings.ToUpper(p.Entity.Currency)
 		}
+		if tier := strings.ToLower(strings.TrimSpace(p.Entity.Notes["plan_tier"])); tier != "" {
+			info.planTierHint = tier
+		}
 	}
 	if p := event.Payload.Payment; p != nil {
 		info.paymentID = p.Entity.ID
@@ -141,6 +145,11 @@ func webhookInfo(event razorpay.WebhookEvent) webhookPayment {
 		}
 		if p.Entity.Currency != "" {
 			info.currency = strings.ToUpper(p.Entity.Currency)
+		}
+		if info.planTierHint == "" {
+			if tier := strings.ToLower(strings.TrimSpace(p.Entity.Notes["plan_tier"])); tier != "" {
+				info.planTierHint = tier
+			}
 		}
 	}
 	return info
@@ -167,19 +176,22 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 	var discountID *string
 	var currentStatus string
 	var previousRzpSubID string
+	var pendingPlanTier string
 	err = tx.QueryRow(r.Context(), `
 		SELECT id::text, user_id, plan_tier, currency, amount_minor, converted_from_trial_id::text,
-		       discount_code_id::text, status, COALESCE(razorpay_payment_id, ''), COALESCE(razorpay_subscription_id, '')
+		       discount_code_id::text, status, COALESCE(razorpay_payment_id, ''),
+		       COALESCE(razorpay_subscription_id, ''), COALESCE(pending_plan_tier, '')
 		FROM pro_subscriptions
 		WHERE ($1 <> '' AND razorpay_subscription_id = $1)
 		   OR ($2 <> '' AND razorpay_order_id = $2)
 		FOR UPDATE
 	`, info.subscriptionID, info.orderID).Scan(&subscriptionRowID, &current.userID, &current.planTier, &current.currency,
-		&current.amountMinor, &trialID, &discountID, &currentStatus, &current.paymentID, &previousRzpSubID)
+		&current.amountMinor, &trialID, &discountID, &currentStatus, &current.paymentID, &previousRzpSubID, &pendingPlanTier)
 	if err != nil {
 		return nil, err
 	}
-	isUpgrade := info.orderID != "" && (current.planTier == razorpay.TierMonthly || current.planTier == razorpay.TierYearly)
+	isUpgrade := info.orderID != "" && (currentStatus == "active" || currentStatus == "past_due") &&
+		(current.planTier == razorpay.TierMonthly || current.planTier == razorpay.TierYearly || current.planTier == razorpay.TierSoloPro)
 	if !isUpgrade && currentStatus == "active" && info.paymentID != "" && current.paymentID == info.paymentID {
 		// Razorpay retries webhook deliveries. The payment ID is the stable event
 		// identity; avoid emitting another GA4 purchase for an already-applied payment.
@@ -194,37 +206,58 @@ func (s *Service) activatePayment(r *http.Request, info webhookPayment) (*analyt
 
 	if isUpgrade {
 		previousPlan := current.planTier
-		current.planTier = razorpay.TierLifetime
+		targetPlan := razorpay.TierLifetime
+		switch {
+		case razorpay.IsOneTimeTier(pendingPlanTier):
+			targetPlan = strings.ToLower(strings.TrimSpace(pendingPlanTier))
+		case razorpay.IsOneTimeTier(info.planTierHint):
+			targetPlan = info.planTierHint
+		case previousPlan == razorpay.TierSoloPro:
+			targetPlan = razorpay.TierFoundersPack
+		}
+		current.planTier = targetPlan
 		if info.amountMinor > 0 {
 			current.amountMinor = info.amountMinor
-		} else if base, baseErr := razorpay.BaseAmountMinor(razorpay.TierLifetime, current.currency); baseErr == nil {
+		} else if base, baseErr := razorpay.BaseAmountMinor(current.planTier, current.currency); baseErr == nil {
 			current.amountMinor = base
 		}
 		if info.currency != "" {
 			current.currency = info.currency
 		}
+		addons := razorpay.DefaultAddonsForTier(current.planTier)
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE pro_subscriptions
-			SET plan_tier = 'lifetime', currency = $2, amount_minor = $3, status = 'active',
-			    razorpay_payment_id = COALESCE(NULLIF($4, ''), razorpay_payment_id),
-			    razorpay_subscription_id = NULL, current_period_end = NULL, updated_at = now()
+			SET plan_tier = $2, currency = $3, amount_minor = $4, status = 'active',
+			    razorpay_payment_id = COALESCE(NULLIF($5, ''), razorpay_payment_id),
+			    razorpay_subscription_id = NULL, current_period_end = NULL,
+			    pending_plan_tier = NULL,
+			    unlocked_addons = ARRAY(SELECT DISTINCT unnest(unlocked_addons || $6::text[])),
+			    updated_at = now()
 			WHERE id = $1::uuid
-		`, subscriptionRowID, current.currency, current.amountMinor, current.paymentID); err != nil {
+		`, subscriptionRowID, current.planTier, current.currency, current.amountMinor, current.paymentID, addons); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(r.Context(), `
 			INSERT INTO subscription_transitions (user_id, trial_user_id, pro_subscription_id, from_state, to_state, trigger_source, metadata)
-			VALUES ($1, NULLIF($2, '')::uuid, $3::uuid, $4, 'lifetime', 'razorpay_upgrade', $5::jsonb)
-		`, current.userID, stringOrEmpty(trialID), subscriptionRowID, previousPlan, `{"event":"lifetime_upgrade"}`); err != nil {
+			VALUES ($1, NULLIF($2, '')::uuid, $3::uuid, $4, $5, 'razorpay_upgrade', jsonb_build_object('event','pro_upgrade','target_tier',$5::text))
+		`, current.userID, stringOrEmpty(trialID), subscriptionRowID, previousPlan, current.planTier); err != nil {
 			return nil, err
 		}
 	} else {
+		addons := razorpay.DefaultAddonsForTier(current.planTier)
 		if _, err := tx.Exec(r.Context(), `
-			UPDATE pro_subscriptions SET status = 'active', razorpay_payment_id = COALESCE(NULLIF($2, ''), razorpay_payment_id),
-			  current_period_start = COALESCE($3, current_period_start), current_period_end = COALESCE($4, current_period_end),
-			  updated_at = now()
+			UPDATE pro_subscriptions
+			SET status = 'active',
+			    razorpay_payment_id = COALESCE(NULLIF($2, ''), razorpay_payment_id),
+			    current_period_start = COALESCE($3, current_period_start),
+			    current_period_end = COALESCE($4, current_period_end),
+			    pending_plan_tier = NULL,
+			    unlocked_addons = CASE WHEN cardinality($5::text[]) > 0
+			      THEN ARRAY(SELECT DISTINCT unnest(unlocked_addons || $5::text[]))
+			      ELSE unlocked_addons END,
+			    updated_at = now()
 			WHERE id = $1::uuid
-		`, subscriptionRowID, current.paymentID, info.currentStart, info.currentEnd); err != nil {
+		`, subscriptionRowID, current.paymentID, info.currentStart, info.currentEnd, addons); err != nil {
 			return nil, err
 		}
 	}

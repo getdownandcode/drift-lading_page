@@ -287,6 +287,22 @@ func TestLicenseRedemptionConvertsTrialIntoSeparateProRow(t *testing.T) {
 	}
 }
 
+func TestReadEntitlementReturnsFoundersPackAddons(t *testing.T) {
+	pool := testPool(t)
+	userID := testUser(t, pool)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status) VALUES($1,'founders_pack','USD','active')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := readEntitlement(context.Background(), pool, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addons, _ := ent["unlocked_addons"].([]string)
+	if ent["status"] != "licensed" || ent["plan_tier"] != "founders_pack" || len(addons) != 1 || addons[0] != "founders_skins" {
+		t.Fatalf("unexpected founders_pack entitlement: %+v", ent)
+	}
+}
+
 func TestRedeemLicenseViaDeviceTokenWithMachineID(t *testing.T) {
 	pool := testPool(t)
 	userID := testUser(t, pool)

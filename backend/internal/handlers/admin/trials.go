@@ -93,7 +93,7 @@ func (h *Handler) convertTrial(w http.ResponseWriter, r *http.Request) {
 	if input.Currency == "" {
 		input.Currency = "INR"
 	}
-	if (input.PlanTier != "admin_grant" && input.PlanTier != "monthly" && input.PlanTier != "yearly" && input.PlanTier != "lifetime") || (input.Currency != "INR" && input.Currency != "USD") || input.DurationDays < 0 || input.DurationDays > 36500 {
+	if !isAllowedPlanTier(input.PlanTier) || (input.Currency != "INR" && input.Currency != "USD") || input.DurationDays < 0 || input.DurationDays > 36500 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid grant details"})
 		return
 	}
@@ -132,24 +132,27 @@ func (h *Handler) convertTrial(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var subscriptionID string
-	if input.PlanTier != "lifetime" && input.DurationDays > 0 {
+	addons := defaultAddons(input.PlanTier)
+	if !isOneTimePlanTier(input.PlanTier) && input.DurationDays > 0 {
 		err = tx.QueryRow(r.Context(), `
-			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id)
-			VALUES ($1,$2,$3,'active',now(),now()+make_interval(days => $4),$5)
+			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id,unlocked_addons)
+			VALUES ($1,$2,$3,'active',now(),now()+make_interval(days => $4),$5,$6)
 			ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,status='active',
 			 current_period_start=now(),current_period_end=excluded.current_period_end,
-			 converted_from_trial_id=excluded.converted_from_trial_id,updated_at=now()
+			 converted_from_trial_id=excluded.converted_from_trial_id,
+			 unlocked_addons=ARRAY(SELECT DISTINCT unnest(pro_subscriptions.unlocked_addons || excluded.unlocked_addons)),updated_at=now()
 			RETURNING id
-		`, userID, input.PlanTier, input.Currency, input.DurationDays, trialID).Scan(&subscriptionID)
+		`, userID, input.PlanTier, input.Currency, input.DurationDays, trialID, addons).Scan(&subscriptionID)
 	} else {
 		err = tx.QueryRow(r.Context(), `
-			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id)
-			VALUES ($1,$2,$3,'active',now(),NULL,$4)
+			INSERT INTO pro_subscriptions(user_id,plan_tier,currency,status,current_period_start,current_period_end,converted_from_trial_id,unlocked_addons)
+			VALUES ($1,$2,$3,'active',now(),NULL,$4,$5)
 			ON CONFLICT(user_id) DO UPDATE SET plan_tier=excluded.plan_tier,currency=excluded.currency,status='active',
 			 current_period_start=now(),current_period_end=NULL,
-			 converted_from_trial_id=excluded.converted_from_trial_id,updated_at=now()
+			 converted_from_trial_id=excluded.converted_from_trial_id,
+			 unlocked_addons=ARRAY(SELECT DISTINCT unnest(pro_subscriptions.unlocked_addons || excluded.unlocked_addons)),updated_at=now()
 			RETURNING id
-		`, userID, input.PlanTier, input.Currency, trialID).Scan(&subscriptionID)
+		`, userID, input.PlanTier, input.Currency, trialID, addons).Scan(&subscriptionID)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not grant subscription"})

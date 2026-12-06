@@ -19,6 +19,7 @@ type Summary = {
     amount_minor?: number;
     current_period_end?: string | null;
     razorpay_subscription_id?: string | null;
+    unlocked_addons?: string[];
   } | null;
   devices?: Device[];
   transitions?: Transition[];
@@ -46,7 +47,10 @@ function formatDate(value?: string | null) {
 
 function formatPlanLabel(tier?: string) {
   if (!tier) return "Pro";
-  if (tier === "admin_grant") return "Admin Grant";
+  if (tier === "solo_pro") return "Solo Pro (One-Time)";
+  if (tier === "founders_pack") return "Founder's Pack (Pro + DLC)";
+  if (tier === "lifetime") return "Lifetime Pro";
+  if (tier === "admin_grant") return "Complimentary Pro";
   return tier.charAt(0).toUpperCase() + tier.slice(1);
 }
 
@@ -216,6 +220,10 @@ function AccountContent() {
     }
   }
 
+  const sub = summary?.subscription;
+  const targetUpgradeTier = sub?.plan_tier === "solo_pro" ? "founders_pack" : "solo_pro";
+  const targetUpgradeLabel = targetUpgradeTier === "founders_pack" ? "Founder's Pack" : "Solo Pro";
+
   async function validateUpgradePromo() {
     setUpgradePromoNote("Checking…");
     setError("");
@@ -223,15 +231,15 @@ function AccountContent() {
       const response = await fetch("/api/v1/discounts/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: upgradePromo.trim(), plan_tier: "lifetime", currency: upgradeCurrency }),
+        body: JSON.stringify({ code: upgradePromo.trim(), plan_tier: targetUpgradeTier, currency: upgradeCurrency }),
       });
       const payload = (await response.json()) as { final_amount_minor?: number; error?: string };
-      if (!response.ok) throw new Error(payload.error || "Promo code is not valid for Lifetime.");
+      if (!response.ok) throw new Error(payload.error || `Promo code is not valid for ${targetUpgradeLabel}.`);
       const finalMinor = Number(payload.final_amount_minor);
       setValidatedCode(upgradePromo.trim().toUpperCase());
       setUpgradeFinalMinor(finalMinor);
       setUpgradePromoNote(`Applied · ${formatMoney(finalMinor, upgradeCurrency)}`);
-      trackEvent("apply_discount", { currency: upgradeCurrency, plan_tier: "lifetime" });
+      trackEvent("apply_discount", { currency: upgradeCurrency, plan_tier: targetUpgradeTier });
     } catch (cause) {
       setValidatedCode("");
       setUpgradeFinalMinor(null);
@@ -239,17 +247,18 @@ function AccountContent() {
     }
   }
 
-  async function upgradeToLifetime() {
+  async function checkoutUpgrade(planTier: "solo_pro" | "founders_pack" = targetUpgradeTier) {
     setBusy("upgrade");
     setError("");
     setNotice("");
-    trackEvent("begin_checkout", { currency: upgradeCurrency, plan_tier: "lifetime" });
+    const planLabel = planTier === "founders_pack" ? "Founder's Pack" : "Solo Pro";
+    trackEvent("begin_checkout", { currency: upgradeCurrency, plan_tier: planTier });
     try {
       const response = await fetch("/api/v1/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          plan_tier: "lifetime",
+          plan_tier: planTier,
           currency: upgradeCurrency,
           ...(validatedCode ? { discount_code: validatedCode } : {}),
         }),
@@ -263,7 +272,7 @@ function AccountContent() {
         throw new Error(
           payload.configured === false
             ? "Razorpay checkout keys are not configured on this server yet."
-            : payload.error || "Could not start Lifetime upgrade.",
+            : payload.error || `Could not start ${planLabel} checkout.`,
         );
       }
       await loadRazorpay();
@@ -273,7 +282,7 @@ function AccountContent() {
         amount: payload.amount,
         currency: payload.currency ?? upgradeCurrency,
         name: "Drift",
-        description: "Upgrade to Drift Pro Lifetime",
+        description: `Drift ${planLabel} (One-Time)`,
         order_id: payload.order_id,
         handler: async (result: Record<string, string>) => {
           const verify = await fetch("/api/v1/billing/verify", {
@@ -288,11 +297,11 @@ function AccountContent() {
           if (verify.ok) {
             trackEvent("purchase", {
               currency: upgradeCurrency,
-              plan_tier: "lifetime",
+              plan_tier: planTier,
               transaction_id: result.razorpay_payment_id || result.razorpay_order_id || "",
             });
             await load();
-            setNotice("Upgraded to Drift Pro Lifetime!");
+            setNotice(`Drift ${planLabel} is now being finalized!`);
           } else {
             setError("Payment was captured, awaiting webhook confirmation.");
           }
@@ -300,19 +309,22 @@ function AccountContent() {
       });
       instance.open();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not upgrade to Lifetime.");
+      setError(cause instanceof Error ? cause.message : `Could not complete ${planLabel} checkout.`);
     } finally {
       setBusy("");
     }
   }
 
-  const sub = summary?.subscription;
   const pro = sub?.status === "active";
   const isRecurring = pro && (sub?.plan_tier === "monthly" || sub?.plan_tier === "yearly");
+  const isPermanentPro = pro && (sub?.plan_tier === "solo_pro" || sub?.plan_tier === "founders_pack" || sub?.plan_tier === "lifetime");
+  const canUpgradeToFounders = pro && sub?.plan_tier === "solo_pro";
   const hasCancelScheduled = Boolean(
     summary?.transitions?.some((item) => item.to_state === "cancel_scheduled") && sub?.status === "active",
   );
-  const lifetimeBaseMinor = upgradeCurrency === "INR" ? 349900 : 4900;
+  const soloBaseMinor = upgradeCurrency === "INR" ? 99900 : 1499;
+  const founderBaseMinor = upgradeCurrency === "INR" ? 169900 : 1999;
+  const upgradeBaseMinor = targetUpgradeTier === "founders_pack" ? founderBaseMinor : soloBaseMinor;
 
   return (
     <main className="account-shell account-wide">
@@ -341,7 +353,7 @@ function AccountContent() {
       <div className="account-heading">
         <p className="eyebrow">YOUR DRIFT ACCESS</p>
         <h1>Account.</h1>
-        <p className="muted">Manage your Drift subscription, promo keys, and up to 3 connected Macs.</p>
+        <p className="muted">Manage your Drift license, 14-day Pro trial, promo keys, and up to 3 connected Macs.</p>
       </div>
 
       {notice && (
@@ -359,24 +371,26 @@ function AccountContent() {
         <>
           <section className="account-panel status-panel">
             <div>
-              <p className="eyebrow">CURRENT PLAN</p>
+              <p className="eyebrow">CURRENT ACCESS</p>
               <h2>
                 {pro
                   ? `Drift Pro · ${formatPlanLabel(sub?.plan_tier)}`
                   : summary.trial?.status === "active"
-                  ? `Free trial · ${trialDaysLeft}d left`
-                  : "No active plan"}
+                  ? `14-day Pro trial · ${trialDaysLeft}d left`
+                  : "Free Core"}
               </h2>
               <p className="muted">
                 {pro
-                  ? sub?.plan_tier === "lifetime"
-                    ? "Lifetime license · never expires"
+                  ? isPermanentPro
+                    ? `One-time license · never expires${
+                        sub?.unlocked_addons?.length ? ` · Add-ons: ${sub.unlocked_addons.join(", ")}` : ""
+                      }`
                     : sub?.current_period_end
                     ? `${hasCancelScheduled ? "Ends on" : "Renews"} ${formatDate(sub.current_period_end)}`
                     : `${formatPlanLabel(sub?.plan_tier)} active · ${sub?.currency}`
                   : summary.trial?.status === "active"
-                  ? `14-day trial ends ${formatDate(summary.trial.trial_ends_at)}`
-                  : "Choose a plan to unlock Drift across your Macs."}
+                  ? `Full Pro trial ends ${formatDate(summary.trial.trial_ends_at)} — Free Core continues forever afterward.`
+                  : "Free Core stays active forever. Upgrade once to unlock unlimited rules, all coding agents, and Pro modules across 3 Macs."}
               </p>
             </div>
             <span className={`status-pill ${pro ? "is-pro" : ""}`}>
@@ -384,7 +398,9 @@ function AccountContent() {
                 ? hasCancelScheduled
                   ? "CANCEL SCHEDULED"
                   : "PRO ACTIVE"
-                : summary.trial?.status?.toUpperCase() || "INACTIVE"}
+                : summary.trial?.status === "active"
+                ? "PRO TRIAL"
+                : "FREE CORE"}
             </span>
           </section>
 
@@ -447,20 +463,32 @@ function AccountContent() {
             </section>
 
             <section className="account-panel">
-              <p className="eyebrow">BILLING &amp; UPGRADES</p>
-              <h2>{isRecurring ? "Upgrade or cancel." : pro ? "Plan status." : "Find your plan."}</h2>
+              <p className="eyebrow">DRIFT PRO &amp; ADD-ONS</p>
+              <h2>
+                {isRecurring
+                  ? "Switch to One-Time Pro or cancel."
+                  : canUpgradeToFounders
+                  ? "Add Founder's Skin DLC."
+                  : pro
+                  ? "License status."
+                  : "Unlock Solo Pro once."}
+              </h2>
 
-              {isRecurring ? (
+              {!pro || isRecurring || canUpgradeToFounders ? (
                 <div className="account-billing-stack">
                   <div className="upgrade-box">
                     <div className="upgrade-box-head">
                       <div>
-                        <strong>Switch to Lifetime</strong>
+                        <strong>{canUpgradeToFounders ? "Upgrade to Founder's Pack" : `Buy ${targetUpgradeLabel}`}</strong>
                         <p className="muted">
-                          Pay once ({formatMoney(upgradeFinalMinor ?? lifetimeBaseMinor, upgradeCurrency)}), cancel recurring renewals automatically.
+                          {isRecurring
+                            ? `Pay once (${formatMoney(upgradeFinalMinor ?? upgradeBaseMinor, upgradeCurrency)}), cancel legacy recurring renewals automatically.`
+                            : canUpgradeToFounders
+                            ? `One-time (${formatMoney(upgradeFinalMinor ?? founderBaseMinor, upgradeCurrency)}) · adds future Kuro Skin DLC.`
+                            : `One-time purchase (${formatMoney(upgradeFinalMinor ?? upgradeBaseMinor, upgradeCurrency)}) · up to 3 Macs forever.`}
                         </p>
                       </div>
-                      <div className="currency-mini" role="group" aria-label="Upgrade currency">
+                      <div className="currency-mini" role="group" aria-label="Checkout currency">
                         <button
                           type="button"
                           className={upgradeCurrency === "INR" ? "active" : ""}
@@ -490,7 +518,7 @@ function AccountContent() {
 
                     <div className="inline-form">
                       <input
-                        aria-label="Lifetime upgrade promo code"
+                        aria-label="Upgrade promo code"
                         value={upgradePromo}
                         onChange={(event) => setUpgradePromo(event.target.value)}
                         placeholder="Promo code (optional)"
@@ -506,23 +534,36 @@ function AccountContent() {
                     </div>
                     {upgradePromoNote && <p className="muted">{upgradePromoNote}</p>}
 
-                    <button
-                      type="button"
-                      className="button button-primary"
-                      disabled={busy === "upgrade"}
-                      onClick={() => void upgradeToLifetime()}
-                    >
-                      {busy === "upgrade" ? <LoaderCircle size={15} className="spin" /> : null}
-                      Upgrade to Lifetime · {formatMoney(upgradeFinalMinor ?? lifetimeBaseMinor, upgradeCurrency)}
-                      <ArrowUpRight size={15} />
-                    </button>
+                    <div className="account-header-links">
+                      <button
+                        type="button"
+                        className="button button-primary"
+                        disabled={busy === "upgrade"}
+                        onClick={() => void checkoutUpgrade(targetUpgradeTier)}
+                      >
+                        {busy === "upgrade" ? <LoaderCircle size={15} className="spin" /> : null}
+                        {canUpgradeToFounders ? "Upgrade to Founder's Pack" : "Buy Solo Pro"} ·{" "}
+                        {formatMoney(upgradeFinalMinor ?? upgradeBaseMinor, upgradeCurrency)}
+                        <ArrowUpRight size={15} />
+                      </button>
+                      {!pro && (
+                        <button
+                          type="button"
+                          className="button button-secondary"
+                          disabled={busy === "upgrade"}
+                          onClick={() => void checkoutUpgrade("founders_pack")}
+                        >
+                          Founder&apos;s Pack · {formatMoney(founderBaseMinor, upgradeCurrency)}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {sub?.razorpay_subscription_id && !hasCancelScheduled && (
                     <div className="cancel-box">
                       {!confirmCancel ? (
                         <button type="button" className="text-button danger" onClick={() => setConfirmCancel(true)}>
-                          Cancel subscription renewal
+                          Cancel legacy subscription renewal
                         </button>
                       ) : (
                         <div className="cancel-confirm">
@@ -545,16 +586,12 @@ function AccountContent() {
                     </div>
                   )}
                 </div>
-              ) : pro ? (
+              ) : (
                 <p className="muted">
-                  {sub?.plan_tier === "lifetime"
-                    ? "You own Drift Pro Lifetime across up to 3 connected Macs."
+                  {isPermanentPro
+                    ? `You own Drift ${formatPlanLabel(sub?.plan_tier)} across up to 3 connected Macs.`
                     : `Your ${formatPlanLabel(sub?.plan_tier)} access is active.`}
                 </p>
-              ) : (
-                <Link className="button button-primary" href="/#pricing">
-                  View plans <ArrowUpRight size={15} />
-                </Link>
               )}
             </section>
           </div>

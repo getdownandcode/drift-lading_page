@@ -83,7 +83,10 @@ export default function LicensesPage() {
         body: JSON.stringify({
           plan_tier: planTier,
           count: Number(data.count || 1),
-          duration_days: planTier === "lifetime" || !data.duration_days ? null : Number(data.duration_days),
+          duration_days:
+            planTier === "solo_pro" || planTier === "founders_pack" || planTier === "lifetime" || !data.duration_days
+              ? null
+              : Number(data.duration_days),
           max_redemptions: Number(data.max_redemptions || 1),
           note: String(data.note || "").trim(),
           expires_at: data.expires_at ? new Date(String(data.expires_at)).toISOString() : null,
@@ -161,16 +164,22 @@ export default function LicensesPage() {
         <label>
           Plan
           <select name="plan_tier" value={planTier} onChange={(e) => setPlanTier(e.target.value)}>
+            <option value="solo_pro">solo_pro</option>
+            <option value="founders_pack">founders_pack</option>
             <option value="admin_grant">admin_grant</option>
-            <option value="monthly">monthly</option>
-            <option value="yearly">yearly</option>
-            <option value="lifetime">lifetime</option>
+            <option value="lifetime">lifetime (legacy)</option>
           </select>
         </label>
         <label>Count (1–50)<input name="count" type="number" min="1" max="50" defaultValue="1" required /></label>
         <label>
           Duration days
-          <input name="duration_days" type="number" min="1" placeholder={planTier === "lifetime" ? "N/A" : "365"} disabled={planTier === "lifetime"} />
+          <input
+            name="duration_days"
+            type="number"
+            min="1"
+            placeholder={planTier === "admin_grant" ? "365" : "N/A"}
+            disabled={planTier !== "admin_grant"}
+          />
         </label>
         <label>Max uses<input name="max_redemptions" type="number" min="1" max="10000" defaultValue="1" required /></label>
         <label>Key expires<input name="expires_at" type="datetime-local" /></label>

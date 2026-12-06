@@ -63,18 +63,16 @@
 4. Once authenticated, Next.js `/auth/mac-callback` requests a **5-minute single-use code** from Go (`POST /v1/auth/device/code` with the user's JWT) and redirects the browser to `drift://auth/callback?code=<one_time_code>`.
 5. Mac app catches `drift://auth/callback` in `AppDelegate`, sends `POST /v1/auth/device/exchange` (`code`, `machine_id`, `device_name`, `app_version`) to Go:
    - Go validates & consumes `mac_auth_codes` row, enforces max `3` active non-revoked rows in `devices` for that user (or updates existing `machine_id` row), mints a cryptographically random `device_token`, stores `SHA-256(device_token)` in `devices.token_hash`, and returns `{ device_token, entitlement }`.
-6. Mac app saves `device_token` in macOS Keychain (`app.drift.license`) and refreshes status via `POST /v1/devices/sync` every 24h / on launch (14-day offline grace if unreachable; immediate lock if `devices.revoked_at != nil` or subscription expired).
+6. Mac app saves `device_token` in macOS Keychain (`app.drift.license`) and refreshes status via `POST /v1/devices/sync` every 24h / on launch (14-day offline grace if unreachable; switches to Free Core if `devices.revoked_at != nil` or trial/legacy grant expired, without ever interrupting active jobs).
 
 ---
 
-## 4. Razorpay Subscription & Trial-to-Pro Transition Flow
+## 4. Razorpay One-Time Checkout & Trial-to-Pro Transition Flow
 
 1. **Checkout (`POST /v1/billing/checkout`):**
-   - Authenticated user picks `plan_tier` (`monthly` | `yearly` | `lifetime`), `currency` (`INR` | `USD`), and optional `discount_code`.
-   - Go validates `discount_code` against `discounts` (`active`, within `expires_at`, `redemptions_count < max_redemptions`).
-     - `monthly` / `yearly`: creates a Razorpay Subscription using configured Plan ID (`RAZORPAY_PLAN_<TIER>_<CURRENCY>`) + optional `razorpay_offer_id` when discount is linked to a Razorpay offer.
-     - `lifetime`: creates a Razorpay Order (`amount_minor` minus validated percentage/fixed discount).
-   - Returns checkout payload (`key_id`, `subscription_id` or `order_id`, `amount`, `currency`) to browser Razorpay Checkout modal.
+   - Authenticated user picks `plan_tier` (`solo_pro` | `founders_pack`, or legacy `lifetime`), `currency` (`INR` | `USD`), and optional `discount_code`.
+   - Go validates `discount_code` against `discounts` (`active`, within `expires_at`, `redemptions_count < max_redemptions`) and creates a Razorpay Order (`amount_minor` minus validated percentage/fixed discount). Supports one-time upgrades (`solo_pro` -> `founders_pack`, or legacy `monthly`/`yearly` -> one-time Pro/Founder's Pack via `pending_plan_tier`).
+   - Returns checkout payload (`key_id`, `order_id`, `amount`, `currency`) to browser Razorpay Checkout modal.
 2. **Immediate Frontend Verify (`POST /v1/billing/verify`) & Authoritative Webhook (`POST /v1/webhooks/razorpay`):**
    - `verify` confirms Razorpay signature (`order_id|payment_id` or `payment_id|subscription_id`) for instant UI feedback.
    - `webhooks/razorpay` verifies raw body `X-Razorpay-Signature` HMAC-SHA256 with `hmac.Equal` and runs an **idempotent PostgreSQL transaction**:

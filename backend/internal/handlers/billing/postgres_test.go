@@ -297,3 +297,87 @@ func TestWebhookLifecycleCancelledAndHalted(t *testing.T) {
 		t.Fatalf("expected cancelled after subscription.cancelled, got %q", status)
 	}
 }
+
+func TestCheckoutAndUpgradeSoloProToFoundersPackWithAddons(t *testing.T) {
+	dsn := os.Getenv("DRIFT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set DRIFT_TEST_DATABASE_URL to run billing integration tests")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open integration database: %v", err)
+	}
+	defer pool.Close()
+
+	ts := time.Now().UnixNano()
+	userID := fmt.Sprintf("solo-upgrade-test-%d", ts)
+	soloOrderID := fmt.Sprintf("order-solo-%d", ts)
+	founderOrderID := fmt.Sprintf("order-founder-%d", ts)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "user" (id,name,email) VALUES ($1,'Solo Test',$2)`, userID, userID+"@example.test"); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(ctx, `DELETE FROM subscription_transitions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM pro_subscriptions WHERE user_id=$1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID)
+	})
+
+	payments := &stubRazorpayClient{configured: true, orderID: soloOrderID}
+	cfg := &config.Config{RazorpayKeyID: "rzp_test_solo", RazorpayKeySecret: "rzp_sec_solo", RazorpayWebhookSecret: "whsec_solo"}
+	service := New(cfg, pool, payments, nil)
+	claims := &auth.Claims{UserID: userID, Email: userID + "@example.test", Role: "user"}
+
+	// Recurring checkout is disabled for local Drift features.
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"monthly","currency":"USD"}`))
+	badReq.Header.Set("Authorization", "Bearer tok")
+	badRec := httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Checkout)).ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting recurring monthly checkout, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+
+	// Solo Pro checkout -> webhook activates solo_pro with no expiration.
+	req := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"solo_pro","currency":"USD"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Checkout)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"amount":1499`) {
+		t.Fatalf("expected 201 solo_pro USD 1499 checkout, got %d: %s", rec.Code, rec.Body.String())
+	}
+	soloRaw := []byte(fmt.Sprintf(`{"event":"order.paid","payload":{"order":{"entity":{"id":%q,"amount":1499,"currency":"USD"}},"payment":{"entity":{"id":%q,"order_id":%q,"amount":1499,"currency":"USD"}}}}`, soloOrderID, "pay-solo-"+userID, soloOrderID))
+	soloWH := httptest.NewRequest(http.MethodPost, "/v1/webhooks/razorpay", strings.NewReader(string(soloRaw)))
+	soloWH.Header.Set("X-Razorpay-Signature", sign(soloRaw, cfg.RazorpayWebhookSecret))
+	rec = httptest.NewRecorder()
+	service.Webhook(rec, soloWH)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on solo_pro webhook, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Upgrade solo_pro -> founders_pack unlocks founders_skins addon cleanly.
+	payments.orderID = founderOrderID
+	upReq := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan_tier":"founders_pack","currency":"INR"}`))
+	upReq.Header.Set("Authorization", "Bearer tok")
+	rec = httptest.NewRecorder()
+	auth.RequireUser(billingVerifier{claims: claims})(http.HandlerFunc(service.Checkout)).ServeHTTP(rec, upReq)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"amount":169900`) {
+		t.Fatalf("expected 201 founders_pack upgrade, got %d: %s", rec.Code, rec.Body.String())
+	}
+	upRaw := []byte(fmt.Sprintf(`{"event":"order.paid","payload":{"order":{"entity":{"id":%q,"amount":169900,"currency":"INR"}},"payment":{"entity":{"id":%q,"order_id":%q,"amount":169900,"currency":"INR"}}}}`, founderOrderID, "pay-founder-"+userID, founderOrderID))
+	upWH := httptest.NewRequest(http.MethodPost, "/v1/webhooks/razorpay", strings.NewReader(string(upRaw)))
+	upWH.Header.Set("X-Razorpay-Signature", sign(upRaw, cfg.RazorpayWebhookSecret))
+	rec = httptest.NewRecorder()
+	service.Webhook(rec, upWH)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on founders_pack upgrade webhook, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var plan, status string
+	var addons []string
+	if err := pool.QueryRow(context.Background(), `SELECT plan_tier,status,unlocked_addons FROM pro_subscriptions WHERE user_id=$1`, userID).Scan(&plan, &status, &addons); err != nil {
+		t.Fatal(err)
+	}
+	if plan != "founders_pack" || status != "active" || len(addons) != 1 || addons[0] != "founders_skins" {
+		t.Fatalf("expected active founders_pack with founders_skins addon, got %s/%s addons=%v", plan, status, addons)
+	}
+}

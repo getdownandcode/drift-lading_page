@@ -65,7 +65,7 @@ func (h *Handler) createLicenses(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if input.Count < 1 || input.Count > 50 || (input.PlanTier != "monthly" && input.PlanTier != "yearly" && input.PlanTier != "lifetime" && input.PlanTier != "admin_grant") || input.MaxRedemptions < 1 || input.MaxRedemptions > 10000 || (input.DurationDays != nil && *input.DurationDays < 1) || (input.PlanTier == "lifetime" && input.DurationDays != nil) {
+	if input.Count < 1 || input.Count > 50 || !isAllowedPlanTier(input.PlanTier) || input.MaxRedemptions < 1 || input.MaxRedemptions > 10000 || (input.DurationDays != nil && *input.DurationDays < 1) || (isOneTimePlanTier(input.PlanTier) && input.DurationDays != nil) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid license settings"})
 		return
 	}

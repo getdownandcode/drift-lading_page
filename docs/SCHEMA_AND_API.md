@@ -44,7 +44,9 @@ CREATE TABLE discounts (
 CREATE TABLE pro_subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL UNIQUE REFERENCES "user"(id) ON DELETE CASCADE,
-  plan_tier TEXT NOT NULL CHECK (plan_tier IN ('monthly', 'yearly', 'lifetime', 'admin_grant')),
+  plan_tier TEXT NOT NULL CHECK (plan_tier IN ('solo_pro', 'founders_pack', 'monthly', 'yearly', 'lifetime', 'admin_grant')),
+  unlocked_addons TEXT[] NOT NULL DEFAULT '{}',
+  pending_plan_tier TEXT CHECK (pending_plan_tier IN ('solo_pro', 'founders_pack', 'monthly', 'yearly', 'lifetime', 'admin_grant')),
   currency TEXT NOT NULL CHECK (currency IN ('INR', 'USD')),
   amount_minor INT NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK (status IN ('created', 'authenticated', 'active', 'past_due', 'cancelled', 'expired', 'revoked')),
@@ -101,7 +103,7 @@ CREATE TABLE mac_auth_codes (
 CREATE TABLE license_keys (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   key_code TEXT NOT NULL UNIQUE,
-  plan_tier TEXT NOT NULL CHECK (plan_tier IN ('monthly', 'yearly', 'lifetime', 'admin_grant')),
+  plan_tier TEXT NOT NULL CHECK (plan_tier IN ('solo_pro', 'founders_pack', 'monthly', 'yearly', 'lifetime', 'admin_grant')),
   duration_days INT,
   max_redemptions INT NOT NULL DEFAULT 1,
   redemptions_count INT NOT NULL DEFAULT 0,
@@ -163,18 +165,18 @@ CREATE TABLE github_releases_cache (
 - `POST /v1/events/track` → Records landing funnel events (`download_trial_dmg`, `pricing_viewed`, `chapter_viewed`) into `analytics_events`
 - `POST /v1/trials/register` → `{ device_fingerprint, app_version }` → Idempotently creates/returns anonymous `trial_users` row (`trial_started_at`, `trial_ends_at`, `status`)
 - `POST /v1/auth/device/exchange` → `{ code, machine_id, device_name, app_version }` → Validates 5-minute single-use `mac_auth_codes` row, enforces `max_devices`, creates/updates `devices` with SHA-256 hashed `device_token`, merges/links trial if needed, returns `{ device_token, entitlement }`
-- `POST /v1/devices/sync` (`Authorization: Bearer <device_token>`) → Validates active device token (not revoked), updates `last_seen_at`, returns `{ status: "trial"|"licensed"|"expired", plan_tier, trial_ends_at, current_period_end, user_email, device_id }`
+- `POST /v1/devices/sync` (`Authorization: Bearer <device_token>`) → Validates active device token (not revoked), updates `last_seen_at`, returns `{ status: "trial"|"licensed"|"expired", plan_tier, trial_ends_at, current_period_end, user_email, device_id, unlocked_addons }`
 - `POST /v1/devices/deactivate` (`Authorization: Bearer <device_token>`) → Sets `revoked_at = now()` on the calling Mac
 - `POST /v1/licenses/redeem` (requires Clerk JWT OR `device_token` + `machine_id`) → `{ key_code }` → Atomically redeems `license_keys` row, upgrades/creates `pro_subscriptions` (`converted_from_trial_id` linked), logs `subscription_transitions`
 
 ### Authenticated Web User Endpoints (`Authorization: Bearer <Clerk JWT>`)
-- `GET /v1/account/summary` → Returns user's separated `trial` row (if any), `subscription` row (if any), active `devices` (up to 3), and recent `subscription_transitions`
+- `GET /v1/account/summary` → Returns user's separated `trial` row (if any), `subscription` row (if any, including `unlocked_addons`), active `devices` (up to 3), and recent `subscription_transitions`
 - `POST /v1/auth/device/code` → `{ machine_id, device_name }` → Mints 5-minute single-use code for `drift://auth/callback?code=...`
 - `DELETE /v1/account/devices/{deviceID}` → Remotely revokes a Mac (`revoked_at = now()`)
 - `POST /v1/discounts/validate` → `{ code, plan_tier, currency }` → Validates coupon applicability and returns discounted preview price
-- `POST /v1/billing/checkout` → `{ plan_tier, currency, discount_code? }` → Creates Razorpay Subscription (`monthly`/`yearly`) or Order (`lifetime`)
-- `POST /v1/billing/verify` → Verifies Razorpay checkout signature immediately and marks subscription authenticated/pending-webhook or active
-- `POST /v1/billing/cancel` → Cancels recurring Razorpay subscription (`cancel_at_cycle_end: true`) and logs transition
+- `POST /v1/billing/checkout` → `{ plan_tier, currency, discount_code? }` → Creates one-time Razorpay Order for `solo_pro`, `founders_pack`, or legacy `lifetime` (supporting upgrades to `founders_pack`)
+- `POST /v1/billing/verify` → Verifies Razorpay checkout signature immediately and marks order authenticated/pending-webhook or upgrading
+- `POST /v1/billing/cancel` → Cancels legacy recurring Razorpay subscription (`cancel_at_cycle_end: true`) and logs transition
 
 ### Razorpay Webhook Endpoint
 - `POST /v1/webhooks/razorpay` → Verifies raw request body HMAC-SHA256 against `X-Razorpay-Signature` (`RAZORPAY_WEBHOOK_SECRET`), updates `pro_subscriptions`, converts `trial_users -> 'converted'`, inserts `subscription_transitions`, records `discount_redemptions`, and fires GA4 Measurement Protocol `purchase`.

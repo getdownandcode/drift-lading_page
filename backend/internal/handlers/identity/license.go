@@ -105,20 +105,24 @@ func (h *Handler) redeem(r *http.Request, userID, machineID, code string) (map[s
 	}
 
 	var periodEnd *time.Time
-	if key.durationDay != nil && key.planTier != "lifetime" {
+	isPermanent := key.planTier == "solo_pro" || key.planTier == "founders_pack" || key.planTier == "lifetime"
+	if key.durationDay != nil && !isPermanent {
 		end := time.Now().UTC().Add(time.Duration(*key.durationDay) * 24 * time.Hour)
 		periodEnd = &end
 	}
+	addons := mergeAddonsForTier(key.planTier, nil)
 	var proID string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status, current_period_start, current_period_end, converted_from_trial_id)
-		VALUES ($1, $2, 'INR', 0, 'active', now(), $3, $4::uuid)
+		INSERT INTO pro_subscriptions (user_id, plan_tier, currency, amount_minor, status, current_period_start, current_period_end, converted_from_trial_id, unlocked_addons)
+		VALUES ($1, $2, 'INR', 0, 'active', now(), $3, $4::uuid, $5)
 		ON CONFLICT (user_id) DO UPDATE SET
 			plan_tier=EXCLUDED.plan_tier, currency=EXCLUDED.currency, amount_minor=0, status='active',
 			current_period_start=EXCLUDED.current_period_start, current_period_end=EXCLUDED.current_period_end,
-			converted_from_trial_id=EXCLUDED.converted_from_trial_id, updated_at=now()
+			converted_from_trial_id=EXCLUDED.converted_from_trial_id,
+			unlocked_addons=ARRAY(SELECT DISTINCT unnest(pro_subscriptions.unlocked_addons || EXCLUDED.unlocked_addons)),
+			updated_at=now()
 		RETURNING id::text
-	`, userID, key.planTier, periodEnd, trialID).Scan(&proID)
+	`, userID, key.planTier, periodEnd, trialID, addons).Scan(&proID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +150,7 @@ func (h *Handler) redeem(r *http.Request, userID, machineID, code string) (map[s
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return map[string]any{"status": "licensed", "plan_tier": key.planTier, "current_period_end": periodEnd}, nil
+	return map[string]any{"status": "licensed", "plan_tier": key.planTier, "current_period_end": periodEnd, "unlocked_addons": addons}, nil
 }
 
 func nullIfBlank(value string) any {
