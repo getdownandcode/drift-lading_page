@@ -1,0 +1,76 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="driftTileClip">
+      <rect x="1" y="1" width="254" height="254" rx="60"/>
+    </clipPath>
+    <clipPath id="driftSpineClip">
+      <path d="M63.5 173 C65.5 142 70.5 106 75.5 80 C77.5 68 85 62 94 62 C104 62 109.5 68 108 79 C104 106 99 140 96 172 C94 184 86 192 76 194 C66 195 62 185 63.5 173 Z"/>
+    </clipPath>
+    <clipPath id="driftBotClip">
+      <path d="M78 202 C64 202 59 192 61 180 C63 170 70 165 81 165 H130 C154 165 168 150 168 126 C168 114 165 104 160 95 L196 86 C203 98 206 112 206 128 C206 172 178 202 130 202 H78 Z"/>
+    </clipPath>
+    <linearGradient id="driftBgGrad" x1="20" y1="8" x2="236" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#FAFCFF"/>
+      <stop offset="100%" stop-color="#ECF2FA"/>
+    </linearGradient>
+    <radialGradient id="driftFloorAura" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(134 202) scale(78 22)">
+      <stop offset="0%" stop-color="#0070FF" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#00A2FF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="driftRimGrad" x1="18" y1="14" x2="238" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1324" stop-opacity="0.08"/>
+      <stop offset="50%" stop-color="#007BFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B1324" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="driftSpineGrad" x1="63" y1="58" x2="104" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2E4D"/>
+      <stop offset="48%" stop-color="#0B111F"/>
+      <stop offset="100%" stop-color="#05080F"/>
+    </linearGradient>
+    <linearGradient id="driftBotGrad" x1="202" y1="104" x2="64" y2="198" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#003AD1"/>
+      <stop offset="45%" stop-color="#0078FF"/>
+      <stop offset="100%" stop-color="#54E8FF"/>
+    </linearGradient>
+    <linearGradient id="driftTopGrad" x1="74" y1="52" x2="198" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60F5FF"/>
+      <stop offset="42%" stop-color="#12A2FF"/>
+      <stop offset="100%" stop-color="#004DFF"/>
+    </linearGradient>
+    <linearGradient id="driftTopShadow" x1="88" y1="88" x2="88" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#02050D" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#02050D" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="driftBotShadow" x1="82" y1="166" x2="82" y2="134" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#02050D" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#02050D" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="driftFoldShadow" x1="184" y1="124" x2="174" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#001A63" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#001A63" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="driftTopSpecular" x1="75" y1="52" x2="204" y2="138" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#driftTileClip)">
+    <rect x="1" y="1" width="254" height="254" rx="60" fill="url(#driftBgGrad)"/>
+    <ellipse cx="134" cy="202" rx="78" ry="22" fill="url(#driftFloorAura)"/>
+    <path d="M63.5 173 C65.5 142 70.5 106 75.5 80 C77.5 68 85 62 94 62 C104 62 109.5 68 108 79 C104 106 99 140 96 172 C94 184 86 192 76 194 C66 195 62 185 63.5 173 Z" fill="url(#driftSpineGrad)"/>
+    <g clip-path="url(#driftSpineClip)">
+      <rect x="58" y="84" width="54" height="38" fill="url(#driftTopShadow)"/>
+      <rect x="56" y="134" width="50" height="34" fill="url(#driftBotShadow)"/>
+    </g>
+    <path d="M78 202 C64 202 59 192 61 180 C63 170 70 165 81 165 H130 C154 165 168 150 168 126 C168 114 165 104 160 95 L196 86 C203 98 206 112 206 128 C206 172 178 202 130 202 H78 Z" fill="url(#driftBotGrad)"/>
+    <g clip-path="url(#driftBotClip)">
+      <path d="M164 126 C178 121 193 128 208 144 L190 186 L154 156 Z" fill="url(#driftFoldShadow)"/>
+    </g>
+    <path d="M74 71 C77 58 87 52 102 52 H134 C178 52 206 82 206 126 C206 132 205.5 138 204 143 C192 129 180 122 168 126 C168 103 154 88 130 88 H91 C79 88 72 82 74 71 Z" fill="url(#driftTopGrad)"/>
+    <path d="M75.5 71 C78 59 87.5 53.5 102 53.5 H134 C177 53.5 204.5 82.5 204.5 126 C204.5 131 204 136 203 141" stroke="url(#driftTopSpecular)" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="2" y="2" width="252" height="252" rx="59" stroke="url(#driftRimGrad)" stroke-width="2"/>
+  </g>
+</svg>

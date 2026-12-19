@@ -1,70 +1,63 @@
 import type { Metadata } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
-import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
 
-const plusJakarta = Plus_Jakarta_Sans({
+const geistSans = Geist({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  weight: ["400", "500", "600"],
   variable: "--font-display",
   display: "swap",
 });
 
-const inter = Inter({
+const geistMono = Geist_Mono({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-ui",
-  display: "swap",
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: ["400", "500"],
   variable: "--font-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "Drift — Stay in the flow",
+  title: "Drift",
   description:
-    "A thoughtful macOS notch companion that keeps your Mac awake while builds, renders, downloads, and AI agents run, then lets it sleep.",
+    "Keeps your Mac awake while builds, downloads, and coding agents run, then lets it sleep when they finish.",
 };
 
 const clerkAppearance = {
   variables: {
-    colorBackground: "#10151B",
-    colorForeground: "#F4F6FB",
-    colorMutedForeground: "#94A0AB",
-    colorMuted: "#161D26",
-    colorPrimary: "#4EE1B8",
-    colorPrimaryForeground: "#07120F",
-    colorText: "#F4F6FB",
-    colorTextSecondary: "#94A0AB",
-    colorInput: "#080C11",
-    colorInputForeground: "#F4F6FB",
-    colorInputBackground: "#080C11",
-    colorInputText: "#F4F6FB",
-    colorBorder: "rgba(255, 255, 255, 0.16)",
-    colorNeutral: "#F4F6FB",
-    borderRadius: "10px",
+    colorBackground: "#13151A",
+    colorForeground: "#F2F3F5",
+    colorMutedForeground: "#9BA1AD",
+    colorMuted: "#1A1D24",
+    colorPrimary: "#F2F3F5",
+    colorPrimaryForeground: "#0B0C0E",
+    colorText: "#F2F3F5",
+    colorTextSecondary: "#9BA1AD",
+    colorInput: "#0B0C0E",
+    colorInputForeground: "#F2F3F5",
+    colorInputBackground: "#0B0C0E",
+    colorInputText: "#F2F3F5",
+    colorBorder: "rgba(242, 243, 245, 0.14)",
+    colorNeutral: "#F2F3F5",
+    borderRadius: "16px",
   },
   elements: {
-    cardBox: "border border-white/15 shadow-none bg-[#10151B]",
-    card: "border-0 shadow-none bg-[#10151B] text-[#F4F6FB]",
-    headerTitle: "text-[#F4F6FB]",
-    headerSubtitle: "text-[#94A0AB]",
-    socialButtonsBlockButton: "border border-white/15 bg-white/5 text-[#F4F6FB] hover:bg-white/10",
-    socialButtonsBlockButtonText: "text-[#F4F6FB]",
-    dividerLine: "bg-white/15",
-    dividerText: "text-[#94A0AB]",
-    formFieldLabel: "text-[#C7D0D9]",
-    formFieldInput: "bg-[#080C11] text-[#F4F6FB] border border-white/20 placeholder:text-[#65717A]",
-    formFieldAction: "text-[#4EE1B8] hover:text-[#79F0CF]",
-    formButtonPrimary: "bg-[#4EE1B8] text-[#07120F] hover:bg-[#79F0CF] font-semibold",
-    footer: "bg-[#0D1117] border-t border-white/10",
-    footerActionText: "text-[#94A0AB]",
-    footerActionLink: "text-[#4EE1B8] hover:text-[#79F0CF]",
+    cardBox: "border border-white/10 shadow-none bg-[#13151A]",
+    card: "border-0 shadow-none bg-[#13151A] text-[#F2F3F5]",
+    headerTitle: "text-[#F2F3F5] font-medium",
+    headerSubtitle: "text-[#9BA1AD]",
+    socialButtonsBlockButton: "border border-white/12 bg-[#1A1D24] text-[#F2F3F5] hover:bg-[#222630]",
+    socialButtonsBlockButtonText: "text-[#F2F3F5]",
+    dividerLine: "bg-white/10",
+    dividerText: "text-[#9BA1AD]",
+    formFieldLabel: "text-[#D4D8DF]",
+    formFieldInput: "bg-[#0B0C0E] text-[#F2F3F5] border border-white/15 placeholder:text-[#6B7280]",
+    formFieldAction: "text-[#5AB9FC] hover:text-[#86CEFD]",
+    formButtonPrimary: "bg-[#F2F3F5] text-[#0B0C0E] hover:bg-[#E2E4E9] font-medium",
+    footer: "bg-[#0F1115] border-t border-white/10",
+    footerActionText: "text-[#9BA1AD]",
+    footerActionLink: "text-[#5AB9FC] hover:text-[#86CEFD]",
   },
 };
 
@@ -75,7 +68,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${plusJakarta.variable} ${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      style={{ colorScheme: "dark" }}
+      className={`${geistSans.variable} ${geistMono.variable} antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ClerkProvider

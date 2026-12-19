@@ -1,0 +1,282 @@
+.drift-auth {
+  --ink: #f7efef;
+  --muted: #cfc0c2;
+  --ember-highlight: #ffb4a2;
+  --ember-accent: #d13819;
+  --ember-outline: #3e3134;
+  --ember-field: #0e0b0c;
+  --ember-surface: #171214;
+  --ember-button: #231b1e;
+  --ember-button-hover: #2e2427;
+
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  padding: clamp(24px, 5vh, 48px) clamp(16px, 5vw, 24px);
+  color: var(--ink);
+  font-family: var(--font-ember-body, system-ui, sans-serif);
+  background: #090708;
+  background-image:
+    radial-gradient(65% 75% at 0% 0%, rgba(223, 161, 149, 0.72) 0%, rgba(196, 123, 110, 0.34) 32%, rgba(9, 7, 8, 0) 68%),
+    radial-gradient(70% 85% at 96% 94%, #fff2eb 0%, #ff8a65 14%, #e63b12 34%, #8a1300 56%, rgba(9, 7, 8, 0) 78%);
+}
+
+.drift-auth-card {
+  display: grid;
+  gap: 24px;
+  width: min(100%, 420px);
+  padding: clamp(24px, 6vw, 32px);
+  border: 1px solid var(--ember-outline);
+  border-radius: var(--radius-card);
+  background: var(--ember-surface);
+  box-shadow: 0 32px 80px -16px rgba(0, 0, 0, 0.82);
+}
+
+.auth-card-header {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+.auth-brand,
+.auth-card-header h1 {
+  font-family: var(--font-ember-display, system-ui, sans-serif);
+  font-weight: 600;
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-inline: 6px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+
+.auth-brand img {
+  flex-shrink: 0;
+}
+
+.auth-card-header h1 {
+  margin: 0;
+  text-align: center;
+  font-size: 28px;
+  line-height: 34px;
+  letter-spacing: -0.25px;
+}
+
+.drift-auth :is(a, button):focus-visible {
+  outline: 2px solid var(--ember-highlight);
+  outline-offset: 2px;
+}
+
+.drift-auth :is(.auth-google-button, .auth-submit-button) {
+  min-height: 46px;
+  width: 100%;
+  gap: 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  font-size: 14px;
+}
+
+.drift-auth .auth-google-button {
+  border: 1px solid var(--ember-outline);
+  color: var(--ink);
+  background: var(--ember-button);
+}
+
+.drift-auth .auth-google-button:hover:not(:disabled) {
+  background: var(--ember-button-hover);
+}
+
+.drift-auth :is(.auth-google-button, .auth-submit-button):active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.drift-auth .auth-submit-button {
+  margin-top: 4px;
+  background: var(--ember-accent);
+  color: #fff;
+  box-shadow: 0 8px 24px -6px rgba(209, 56, 25, 0.55);
+}
+
+.drift-auth .auth-submit-button:hover:not(:disabled) {
+  background: #ba2e13;
+}
+
+.drift-auth-card:has(.auth-google-button[aria-busy="true"]) .button:disabled {
+  opacity: 1;
+}
+
+.auth-or-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-or-divider::before,
+.auth-or-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--ember-outline);
+}
+
+.auth-fields {
+  display: grid;
+  gap: 16px;
+}
+
+.auth-fields label,
+.auth-password-field {
+  display: grid;
+  gap: 6px;
+}
+
+.auth-fields label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.auth-fields input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 24px;
+  border: 1px solid var(--ember-outline);
+  border-radius: var(--radius-control);
+  background: var(--ember-field);
+  color: var(--ink);
+  caret-color: var(--ember-highlight);
+  font-size: 16px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.auth-fields input::placeholder {
+  color: #9e8d90;
+  opacity: 1;
+}
+
+.auth-fields input:hover {
+  border-color: #69565b;
+}
+
+.auth-fields input:focus {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  border-color: var(--ember-accent);
+  box-shadow: 0 0 0 2px rgba(209, 56, 25, 0.30);
+}
+
+.auth-password-control {
+  position: relative;
+}
+
+.auth-password-control input {
+  padding-inline-end: 54px;
+}
+
+.auth-password-toggle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 5px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-block: auto;
+  border-radius: 50%;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.auth-password-toggle:hover {
+  background: var(--ember-button);
+  color: var(--ink);
+}
+
+.drift-auth-card #clerk-captcha:empty {
+  display: none;
+}
+
+.auth-inline-error,
+.auth-inline-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.auth-inline-error {
+  color: #fca5a5;
+}
+
+.auth-alternative,
+.auth-mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+  margin: -8px 0 -10px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.auth-alternative button,
+.auth-mode-switch a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  color: var(--ember-highlight);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.auth-mode-switch a:hover,
+.auth-alternative button:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.auth-alternative button:disabled {
+  cursor: default;
+}
+
+.auth-inline-spinner {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+}
+
+.auth-google-button .auth-inline-spinner {
+  width: 20px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drift-auth :is(.auth-google-button, .auth-submit-button):active:not(:disabled) {
+    transform: none;
+  }
+
+  .auth-inline-spinner {
+    animation: none;
+  }
+
+  .auth-fields input {
+    transition: none;
+  }
+}
